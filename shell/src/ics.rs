@@ -29,6 +29,11 @@ pub struct IcsEvent {
     pub place: String,
     /// Minutes before the start, from the event's first alarm
     pub alarm: Option<i32>,
+    /// Comes from a repeating series (RRULE or RDATE) or is an exception
+    /// (RECURRENCE-ID) of one
+    pub repeats: bool,
+    /// Ends on another day, or an all-day event over more than one date
+    pub multi_day: bool,
 }
 
 #[derive(Debug, Default)]
@@ -391,6 +396,7 @@ struct Raw {
     end: Option<When>,
     duration: Option<i64>,
     rrule: Option<Rule>,
+    has_rdate: bool,
     exdates: Vec<When>,
     recurrence_id: Option<When>,
     cancelled: bool,
@@ -446,6 +452,7 @@ fn read(text: &str) -> (String, Vec<Raw>) {
             "DTEND" => e.end = when(&p.value, &p),
             "DURATION" => e.duration = minutes(&p.value),
             "RRULE" => e.rrule = rule(&p.value, &p),
+            "RDATE" => e.has_rdate = true,
             "EXDATE" => e.exdates.extend(p.value.split(',').filter_map(|v| when(v, &p))),
             "RECURRENCE-ID" => e.recurrence_id = when(&p.value, &p),
             "STATUS" => e.cancelled = p.value.trim().eq_ignore_ascii_case("CANCELLED"),
@@ -533,15 +540,18 @@ pub(crate) fn parse_with(text: &str, from: NaiveDate, to: NaiveDate, conv: ToLoc
             (_, Some(m)) => Some(Duration::minutes(m)),
             _ => None,
         };
+        let repeats = r.rrule.is_some() || r.has_rdate || r.recurrence_id.is_some();
         for w in starts {
             if w.is_date() {
                 for k in 0..span {
                     let day = w.wall().date() + Duration::days(k);
-                    events.push(IcsEvent { uid: r.uid.clone(), date: day.format("%Y-%m-%d").to_string(), all_day: true, title: r.title.clone(), place: r.place.clone(), alarm: r.alarm, ..Default::default() });
+                    events.push(IcsEvent { uid: r.uid.clone(), date: day.format("%Y-%m-%d").to_string(), all_day: true, title: r.title.clone(), place: r.place.clone(), alarm: r.alarm, repeats, multi_day: span > 1, ..Default::default() });
                 }
             } else {
                 let t = w.local(conv);
-                let end = length.map(|l| t + l).filter(|e| e.date() == t.date() && *e > t).map(|e| e.format("%H:%M").to_string()).unwrap_or_default();
+                let finish = length.map(|l| t + l).filter(|e| *e > t);
+                let multi_day = finish.is_some_and(|e| e.date() != t.date());
+                let end = finish.filter(|e| e.date() == t.date()).map(|e| e.format("%H:%M").to_string()).unwrap_or_default();
                 events.push(IcsEvent {
                     uid: r.uid.clone(),
                     date: t.format("%Y-%m-%d").to_string(),
@@ -551,12 +561,342 @@ pub(crate) fn parse_with(text: &str, from: NaiveDate, to: NaiveDate, conv: ToLoc
                     title: r.title.clone(),
                     place: r.place.clone(),
                     alarm: r.alarm,
+                    repeats,
+                    multi_day,
                 });
             }
         }
     }
     events.sort_by(|a, b| (&a.date, &a.time).cmp(&(&b.date, &b.time)));
     Calendar { name, events }
+}
+
+// ---- writing ----
+
+/// TEXT value: \, ; , and line breaks escaped
+fn escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            ';' => out.push_str("\\;"),
+            ',' => out.push_str("\\,"),
+            '\n' => out.push_str("\\n"),
+            '\r' => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// A line folded at 75 octets (never inside a character), ending in CRLF
+fn fold(line: &str) -> String {
+    let mut out = String::with_capacity(line.len() + 8);
+    let mut used = 0;
+    for c in line.chars() {
+        if used + c.len_utf8() > 75 {
+            out.push_str("\r\n ");
+            used = 1;
+        }
+        out.push(c);
+        used += c.len_utf8();
+    }
+    out.push_str("\r\n");
+    out
+}
+
+fn dt_text(n: NaiveDateTime) -> String {
+    n.format("%Y%m%dT%H%M%S").to_string()
+}
+
+/// DTSTART and DTEND lines (not folded) for `e`. `name` is the TZID to
+/// write, if any; `convert` moves the clock times from the first zone
+/// (where `e` is written) to the second (the zone of `name`)
+fn time_lines(e: &IcsEvent, name: Option<&str>, convert: Option<(Tz, Tz)>, with_end: bool) -> Option<(String, Option<String>)> {
+    let day = NaiveDate::parse_from_str(&e.date, "%Y-%m-%d").ok()?;
+    if e.all_day {
+        let end = day.succ_opt()?;
+        return Some((format!("DTSTART;VALUE=DATE:{}", day.format("%Y%m%d")), with_end.then(|| format!("DTEND;VALUE=DATE:{}", end.format("%Y%m%d")))));
+    }
+    let start = day.and_time(chrono::NaiveTime::parse_from_str(&e.time, "%H:%M").ok()?);
+    let end = match chrono::NaiveTime::parse_from_str(&e.end, "%H:%M").ok() {
+        Some(t) if day.and_time(t) > start => day.and_time(t),
+        _ => start + Duration::hours(1),
+    };
+    let to_zone = |n: NaiveDateTime| match convert {
+        Some((from, to)) => from.from_local_datetime(&n).earliest().or_else(|| from.from_local_datetime(&(n + Duration::hours(1))).earliest()).map(|t| t.with_timezone(&to).naive_local()).unwrap_or(n),
+        None => n,
+    };
+    let head = |k: &str| match name {
+        Some(z) => format!("{k};TZID={z}:"),
+        None => format!("{k}:"),
+    };
+    Some((format!("{}{}", head("DTSTART"), dt_text(to_zone(start))), with_end.then(|| format!("{}{}", head("DTEND"), dt_text(to_zone(end))))))
+}
+
+fn alarm_lines(minutes: i32, title: &str) -> Vec<String> {
+    vec!["BEGIN:VALARM".into(), "ACTION:DISPLAY".into(), format!("DESCRIPTION:{}", escape(title)), format!("TRIGGER:-PT{minutes}M"), "END:VALARM".into()]
+}
+
+/// A whole calendar file with the one event. `tz` is the zone the times
+/// are in (an IANA name; anything else writes floating times); `stamp`
+/// is DTSTAMP, UTC as YYYYMMDDTHHMMSSZ
+pub fn write_event(e: &IcsEvent, tz: &str, stamp: &str) -> String {
+    let zone_name = tz.parse::<Tz>().ok().map(|_| tz);
+    let mut lines: Vec<String> = vec!["BEGIN:VCALENDAR".into(), "PRODID:-//Cheip OS//Calendar//EN".into(), "VERSION:2.0".into(), "BEGIN:VEVENT".into(), format!("UID:{}", e.uid), format!("DTSTAMP:{stamp}")];
+    if let Some((s, end)) = time_lines(e, zone_name, None, true) {
+        lines.push(s);
+        lines.extend(end);
+    }
+    lines.push(format!("SUMMARY:{}", escape(&e.title)));
+    if !e.place.is_empty() {
+        lines.push(format!("LOCATION:{}", escape(&e.place)));
+    }
+    if let Some(m) = e.alarm.filter(|m| *m > 0) {
+        lines.extend(alarm_lines(m, &e.title));
+    }
+    lines.push("END:VEVENT".into());
+    lines.push("END:VCALENDAR".into());
+    lines.iter().map(|l| fold(l)).collect()
+}
+
+/// A line of a file with the lines that continue it
+struct Group {
+    raw: String,
+    logical: String,
+}
+
+fn groups(raw: &str) -> Vec<Group> {
+    let mut out: Vec<Group> = Vec::new();
+    for seg in raw.split_inclusive('\n') {
+        let body = seg.trim_end_matches(['\r', '\n']);
+        if let (Some(rest), Some(last)) = (body.strip_prefix([' ', '\t']), out.last_mut()) {
+            last.raw.push_str(seg);
+            last.logical.push_str(rest);
+        } else {
+            out.push(Group { raw: seg.to_string(), logical: body.to_string() });
+        }
+    }
+    out
+}
+
+/// The events of a file as ranges of groups (BEGIN line, END line)
+fn vevents(props: &[Option<Prop>]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut stack: Vec<String> = Vec::new();
+    let mut start = None;
+    for (i, p) in props.iter().enumerate() {
+        let Some(p) = p else { continue };
+        let v = p.value.trim().to_ascii_uppercase();
+        match p.name.as_str() {
+            "BEGIN" => {
+                if v == "VEVENT" && stack.len() <= 1 && start.is_none() {
+                    start = Some(i);
+                }
+                stack.push(v);
+            }
+            "END" => {
+                if stack.pop().as_deref() == Some("VEVENT") && stack.len() <= 1 {
+                    if let Some(s) = start.take() {
+                        out.push((s, i));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// `raw` (a calendar file as a server keeps it) with the event whose UID is
+/// `e.uid` changed to `e`: start, end, title, place and first alarm are
+/// written again, SEQUENCE and DTSTAMP bumped, every other line left byte
+/// for byte. The times of `e` are in `tz`; an event that has its own TZID
+/// keeps it. None when the event is not there or repeats (RRULE, RDATE,
+/// RECURRENCE-ID)
+pub fn patch_event(raw: &str, e: &IcsEvent, tz: &str) -> Option<String> {
+    let g = groups(raw);
+    let props: Vec<Option<Prop>> = g.iter().map(|x| prop(&x.logical)).collect();
+    let mut target = None;
+    for (s, t) in vevents(&props) {
+        let (mut depth, mut uid, mut series) = (0, None, false);
+        for p in props[s + 1..t].iter().flatten() {
+            match p.name.as_str() {
+                "BEGIN" => depth += 1,
+                "END" => depth -= 1,
+                "UID" if depth == 0 => uid = Some(p.value.trim()),
+                "RRULE" | "RDATE" | "RECURRENCE-ID" if depth == 0 => series = true,
+                _ => {}
+            }
+        }
+        if uid == Some(e.uid.trim()) {
+            if series {
+                return None;
+            }
+            target.get_or_insert((s, t));
+        }
+    }
+    let (s, t) = target?;
+    let eol = if raw.contains("\r\n") { "\r\n" } else { "\n" };
+    let nl = |l: &str| format!("{}{}", fold(l).trim_end_matches("\r\n"), eol);
+
+    // the event's own zone, and what it had
+    let own = props[s + 1..t].iter().flatten().find(|p| p.name == "DTSTART").and_then(|p| p.param("TZID").map(|z| z.to_string()));
+    let phone: Option<Tz> = tz.parse().ok();
+    let (name, convert) = match &own {
+        Some(z) => (Some(z.clone()), phone.zip(zone(z)).filter(|(a, b)| a != b)),
+        None => (phone.map(|_| tz.to_string()), None),
+    };
+    let had_end = props[s + 1..t].iter().flatten().any(|p| p.name == "DTEND" || p.name == "DURATION");
+    let (start_line, end_line) = time_lines(e, name.as_deref(), convert, had_end || !e.end.is_empty() || e.all_day)?;
+    let stamp = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+
+    let mut out: String = g[..=s].iter().map(|x| x.raw.as_str()).collect();
+    let (mut did_start, mut did_end, mut did_title, mut did_place, mut did_alarm, mut did_seq, mut did_stamp) = (false, false, false, false, false, false, false);
+    let want_alarm = e.alarm.filter(|m| *m > 0);
+    let mut depth = 0;
+    let mut i = s + 1;
+    while i < t {
+        let gr = &g[i];
+        let Some(p) = &props[i] else {
+            out.push_str(&gr.raw);
+            i += 1;
+            continue;
+        };
+        if depth > 0 || p.name == "BEGIN" || p.name == "END" {
+            if p.name == "BEGIN" && depth == 0 && p.value.trim().eq_ignore_ascii_case("VALARM") && !did_alarm {
+                // the first alarm: to its END
+                let mut j = i + 1;
+                let mut old = None;
+                while j < t && !props[j].as_ref().is_some_and(|q| q.name == "END" && q.value.trim().eq_ignore_ascii_case("VALARM")) {
+                    if let Some(q) = &props[j] {
+                        if q.name == "TRIGGER" && old.is_none() {
+                            old = minutes(&q.value).map(|m| (-m).max(0) as i32);
+                        }
+                    }
+                    j += 1;
+                }
+                let end = (j + 1).min(t);
+                did_alarm = true;
+                if want_alarm.is_some() && old == want_alarm {
+                    out.extend(g[i..end].iter().map(|x| x.raw.as_str()));
+                } else if let Some(m) = want_alarm {
+                    out.extend(alarm_lines(m, &e.title).iter().map(|l| nl(l)));
+                }
+                i = end;
+                continue;
+            }
+            if p.name == "BEGIN" {
+                depth += 1;
+            } else if p.name == "END" {
+                depth -= 1;
+            }
+            out.push_str(&gr.raw);
+            i += 1;
+            continue;
+        }
+        match p.name.as_str() {
+            "DTSTART" => {
+                if !did_start {
+                    out.push_str(&nl(&start_line));
+                    did_start = true;
+                    if !had_end && !did_end {
+                        if let Some(l) = &end_line {
+                            out.push_str(&nl(l));
+                        }
+                        did_end = true;
+                    }
+                }
+            }
+            "DTEND" | "DURATION" => {
+                if !did_end {
+                    if let Some(l) = &end_line {
+                        out.push_str(&nl(l));
+                    }
+                    did_end = true;
+                }
+            }
+            "SUMMARY" => {
+                if !did_title {
+                    out.push_str(&if unescape(&p.value) == e.title.trim() { gr.raw.clone() } else { nl(&format!("SUMMARY:{}", escape(&e.title))) });
+                    did_title = true;
+                }
+            }
+            "LOCATION" => {
+                if !did_place {
+                    if unescape(&p.value) == e.place.trim() {
+                        out.push_str(&gr.raw);
+                    } else if !e.place.is_empty() {
+                        out.push_str(&nl(&format!("LOCATION:{}", escape(&e.place))));
+                    }
+                    did_place = true;
+                }
+            }
+            "SEQUENCE" => {
+                if !did_seq {
+                    let n: i64 = p.value.trim().parse().unwrap_or(0);
+                    out.push_str(&nl(&format!("SEQUENCE:{}", n + 1)));
+                    did_seq = true;
+                }
+            }
+            "DTSTAMP" => {
+                if !did_stamp {
+                    out.push_str(&nl(&format!("DTSTAMP:{stamp}")));
+                    did_stamp = true;
+                }
+            }
+            _ => out.push_str(&gr.raw),
+        }
+        i += 1;
+    }
+    // what the event did not have yet
+    if !did_start {
+        out.push_str(&nl(&start_line));
+    }
+    if !did_end && !did_start {
+        if let Some(l) = &end_line {
+            out.push_str(&nl(l));
+        }
+    }
+    if !did_title {
+        out.push_str(&nl(&format!("SUMMARY:{}", escape(&e.title))));
+    }
+    if !did_place && !e.place.is_empty() {
+        out.push_str(&nl(&format!("LOCATION:{}", escape(&e.place))));
+    }
+    if !did_alarm {
+        if let Some(m) = want_alarm {
+            out.extend(alarm_lines(m, &e.title).iter().map(|l| nl(l)));
+        }
+    }
+    if !did_seq {
+        out.push_str(&nl("SEQUENCE:1"));
+    }
+    if !did_stamp {
+        out.push_str(&nl(&format!("DTSTAMP:{stamp}")));
+    }
+    out.extend(g[t..].iter().map(|x| x.raw.as_str()));
+    Some(out)
+}
+
+/// A new unique id for an event: 32 hex characters and `@cheip`
+pub fn new_uid() -> String {
+    let mut b = [0u8; 16];
+    #[cfg(feature = "native")]
+    let ok = getrandom::getrandom(&mut b).is_ok();
+    #[cfg(not(feature = "native"))]
+    let ok = false;
+    if !ok {
+        // no system randomness: the standard library's random hash keys
+        use std::hash::{BuildHasher, Hasher};
+        for c in b.chunks_mut(8) {
+            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+            h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+            c.copy_from_slice(&h.finish().to_le_bytes());
+        }
+    }
+    let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!("{hex}@cheip")
 }
 
 /// A calendar link as typed or pasted: webcal:// is https://, a bare
@@ -706,6 +1046,113 @@ mod tests {
         assert_eq!(minutes("-PT30M"), Some(-30));
         assert_eq!(minutes("P1W"), Some(10080));
         assert_eq!(minutes("junk"), None);
+    }
+
+    #[test]
+    fn repeats_and_multi_day_are_marked() {
+        let c = cal(concat!(
+            "BEGIN:VEVENT\r\nUID:w\r\nDTSTART:20261201T080000Z\r\nRRULE:FREQ=WEEKLY;COUNT=3\r\nSUMMARY:Weekly\r\nEND:VEVENT\r\n",
+            "BEGIN:VEVENT\r\nUID:l\r\nDTSTART:20261203T200000Z\r\nDTEND:20261204T040000Z\r\nSUMMARY:Long\r\nEND:VEVENT\r\n",
+            "BEGIN:VEVENT\r\nUID:o\r\nDTSTART:20261205T090000Z\r\nDTEND:20261205T100000Z\r\nSUMMARY:One\r\nEND:VEVENT\r\n",
+            "BEGIN:VEVENT\r\nUID:t\r\nDTSTART;VALUE=DATE:20261228\r\nDTEND;VALUE=DATE:20261230\r\nSUMMARY:Trip\r\nEND:VEVENT"
+        ));
+        let of = |uid: &str| c.events.iter().filter(|e| e.uid == uid).cloned().collect::<Vec<_>>();
+        assert_eq!(of("w").len(), 3);
+        assert!(of("w").iter().all(|e| e.repeats && !e.multi_day));
+        assert!(of("l").iter().all(|e| e.multi_day && !e.repeats));
+        assert!(of("o").iter().all(|e| !e.multi_day && !e.repeats));
+        assert!(of("t").len() == 2 && of("t").iter().all(|e| e.multi_day));
+    }
+
+    fn sample(all_day: bool) -> IcsEvent {
+        IcsEvent {
+            uid: "u1@cheip".into(),
+            date: "2026-12-14".into(),
+            time: if all_day { String::new() } else { "10:00".into() },
+            end: if all_day { String::new() } else { "11:30".into() },
+            all_day,
+            title: "Lunch, with; back\\slash and a long long long long long long title that must fold".into(),
+            place: "Café, Rome".into(),
+            alarm: Some(15),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn write_then_parse_round_trip() {
+        for all_day in [false, true] {
+            let e = sample(all_day);
+            let text = write_event(&e, "Europe/Rome", "20261213T120000Z");
+            assert!(text.starts_with("BEGIN:VCALENDAR\r\n"));
+            assert!(text.contains("PRODID:-//Cheip OS//Calendar//EN\r\n") && text.contains("DTSTAMP:20261213T120000Z\r\n"));
+            assert!(text.ends_with("\r\n"));
+            for l in text.split_inclusive('\n') {
+                assert!(l.ends_with("\r\n"), "{l:?}");
+                assert!(l.len() - 2 <= 75, "{l:?}");
+            }
+            let c = parse_with(&text, d("2026-01-01"), d("2027-12-31"), &lagos);
+            assert_eq!(c.events.len(), 1);
+            let got = &c.events[0];
+            assert_eq!((got.uid.as_str(), got.date.as_str(), got.time.as_str(), got.end.as_str()), ("u1@cheip", "2026-12-14", e.time.as_str(), e.end.as_str()));
+            assert_eq!((got.title.as_str(), got.place.as_str(), got.alarm, got.all_day), (e.title.as_str(), e.place.as_str(), Some(15), all_day));
+        }
+        // no end: one hour; no place, no alarm: no lines for them
+        let e = IcsEvent { place: String::new(), alarm: None, end: String::new(), ..sample(false) };
+        let text = write_event(&e, "Europe/Rome", "20261213T120000Z");
+        assert!(text.contains("DTSTART;TZID=Europe/Rome:20261214T100000\r\n") && text.contains("DTEND;TZID=Europe/Rome:20261214T110000\r\n"));
+        assert!(!text.contains("LOCATION") && !text.contains("VALARM"));
+        assert!(write_event(&sample(true), "Europe/Rome", "x").contains("DTSTART;VALUE=DATE:20261214\r\n"));
+    }
+
+    const SERVER: &str = concat!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Other//EN\r\n",
+        "BEGIN:VTIMEZONE\r\nTZID:Europe/Rome\r\nBEGIN:STANDARD\r\nDTSTART:19701025T030000\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n",
+        "BEGIN:VEVENT\r\nUID:u1@cheip\r\nDTSTAMP:20260101T000000Z\r\nSEQUENCE:2\r\nDTSTART;TZID=Europe/Rome:20261214T100000\r\nDURATION:PT1H\r\n",
+        "SUMMARY:Old title\r\nLOCATION:Old place\r\nATTENDEE;CN=Ada:mailto:ada@example.com\r\nX-APPLE-TRAVEL-ADVISORY-BEHAVIOR:AUTOMATIC\r\n",
+        "DESCRIPTION:A note that is long enough to have been folded by the server onto\r\n  a second line\r\n",
+        "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT1H\r\nDESCRIPTION:x\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    );
+
+    #[test]
+    fn patch_keeps_unknown_lines() {
+        let e = IcsEvent { uid: "u1@cheip".into(), date: "2026-12-15".into(), time: "14:00".into(), end: "15:00".into(), title: "New, title".into(), place: String::new(), alarm: None, ..Default::default() };
+        let out = patch_event(SERVER, &e, "Europe/Rome").unwrap();
+        for keep in [
+            "ATTENDEE;CN=Ada:mailto:ada@example.com\r\n",
+            "X-APPLE-TRAVEL-ADVISORY-BEHAVIOR:AUTOMATIC\r\n",
+            "DESCRIPTION:A note that is long enough to have been folded by the server onto\r\n  a second line\r\n",
+            "BEGIN:VTIMEZONE\r\nTZID:Europe/Rome\r\nBEGIN:STANDARD\r\nDTSTART:19701025T030000\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n",
+            "PRODID:-//Other//EN\r\n",
+        ] {
+            assert!(out.contains(keep), "lost {keep:?}");
+        }
+        assert!(out.contains("SEQUENCE:3\r\n") && !out.contains("SEQUENCE:2"));
+        assert!(!out.contains("DTSTAMP:20260101") && !out.contains("DURATION") && !out.contains("VALARM") && !out.contains("LOCATION"));
+        assert!(out.contains("DTSTART;TZID=Europe/Rome:20261215T140000\r\nDTEND;TZID=Europe/Rome:20261215T150000\r\n"));
+        let c = parse_with(&out, d("2026-01-01"), d("2027-12-31"), &lagos);
+        assert_eq!(c.events.len(), 1);
+        assert_eq!((c.events[0].title.as_str(), c.events[0].date.as_str(), c.events[0].time.as_str(), c.events[0].end.as_str()), ("New, title", "2026-12-15", "14:00", "15:00"));
+        assert_eq!(c.events[0].alarm, None);
+        // an unchanged alarm stays as it was; an unknown uid is not found
+        let same = IcsEvent { alarm: Some(60), ..e.clone() };
+        assert!(patch_event(SERVER, &same, "Europe/Rome").unwrap().contains("DESCRIPTION:x\r\nEND:VALARM"));
+        assert!(patch_event(SERVER, &IcsEvent { uid: "zz".into(), ..e }, "Europe/Rome").is_none());
+    }
+
+    #[test]
+    fn patch_refuses_series() {
+        let e = IcsEvent { uid: "s".into(), date: "2026-12-14".into(), time: "10:00".into(), title: "x".into(), ..Default::default() };
+        for line in ["RRULE:FREQ=DAILY", "RDATE:20261220T090000Z", "RECURRENCE-ID:20261214T090000Z"] {
+            let raw = format!("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:s\r\nDTSTART:20261214T090000Z\r\n{line}\r\nSUMMARY:x\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+            assert!(patch_event(&raw, &e, "Europe/Rome").is_none(), "{line}");
+        }
+    }
+
+    #[test]
+    fn new_uids_are_unique_hex() {
+        let (a, b) = (new_uid(), new_uid());
+        assert_ne!(a, b);
+        assert!(a.ends_with("@cheip") && a.len() == 38 && a[..32].chars().all(|c| c.is_ascii_hexdigit()));
     }
 
     #[test]
