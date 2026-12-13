@@ -396,6 +396,7 @@ struct Raw {
     end: Option<When>,
     duration: Option<i64>,
     rrule: Option<Rule>,
+    has_rrule: bool,
     has_rdate: bool,
     exdates: Vec<When>,
     recurrence_id: Option<When>,
@@ -451,7 +452,10 @@ fn read(text: &str) -> (String, Vec<Raw>) {
             "DTSTART" => e.start = when(&p.value, &p),
             "DTEND" => e.end = when(&p.value, &p),
             "DURATION" => e.duration = minutes(&p.value),
-            "RRULE" => e.rrule = rule(&p.value, &p),
+            "RRULE" => {
+                e.has_rrule = true;
+                e.rrule = rule(&p.value, &p);
+            }
             "RDATE" => e.has_rdate = true,
             "EXDATE" => e.exdates.extend(p.value.split(',').filter_map(|v| when(v, &p))),
             "RECURRENCE-ID" => e.recurrence_id = when(&p.value, &p),
@@ -540,7 +544,7 @@ pub(crate) fn parse_with(text: &str, from: NaiveDate, to: NaiveDate, conv: ToLoc
             (_, Some(m)) => Some(Duration::minutes(m)),
             _ => None,
         };
-        let repeats = r.rrule.is_some() || r.has_rdate || r.recurrence_id.is_some();
+        let repeats = r.has_rrule || r.has_rdate || r.recurrence_id.is_some();
         for w in starts {
             if w.is_date() {
                 for k in 0..span {
@@ -744,6 +748,8 @@ pub fn patch_event(raw: &str, e: &IcsEvent, tz: &str) -> Option<String> {
     let own = props[s + 1..t].iter().flatten().find(|p| p.name == "DTSTART").and_then(|p| p.param("TZID").map(|z| z.to_string()));
     let phone: Option<Tz> = tz.parse().ok();
     let (name, convert) = match &own {
+        // a zone we cannot read: the clock times cannot be moved into it
+        Some(z) if zone(z).is_none() && z != tz => return None,
         Some(z) => (Some(z.clone()), phone.zip(zone(z)).filter(|(a, b)| a != b)),
         None => (phone.map(|_| tz.to_string()), None),
     };
@@ -1153,6 +1159,35 @@ mod tests {
         let (a, b) = (new_uid(), new_uid());
         assert_ne!(a, b);
         assert!(a.ends_with("@cheip") && a.len() == 38 && a[..32].chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    fn raw_with(dtstart: &str) -> String {
+        format!("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:z\r\n{dtstart}\r\nSUMMARY:x\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+    }
+
+    #[test]
+    fn patch_refuses_unknown_tzid() {
+        let e = IcsEvent { uid: "z".into(), date: "2026-12-14".into(), time: "10:00".into(), end: "11:00".into(), title: "x".into(), ..Default::default() };
+        let raw = raw_with("DTSTART;TZID=Custom Zone:20261214T090000");
+        assert!(patch_event(&raw, &e, "Europe/Rome").is_none());
+        // the same name as the phone's zone is fine
+        assert!(patch_event(&raw_with("DTSTART;TZID=Europe/Rome:20261214T090000"), &e, "Europe/Rome").is_some());
+    }
+
+    #[test]
+    fn patch_converts_into_event_zone() {
+        let e = IcsEvent { uid: "z".into(), date: "2026-12-14".into(), time: "14:00".into(), end: "15:00".into(), title: "x".into(), ..Default::default() };
+        let out = patch_event(&raw_with("DTSTART;TZID=America/New_York:20261214T080000\r\nDTEND;TZID=America/New_York:20261214T090000"), &e, "Europe/Rome").unwrap();
+        assert!(out.contains("DTSTART;TZID=America/New_York:20261214T080000\r\nDTEND;TZID=America/New_York:20261214T090000\r\n"), "{out}");
+        let e2 = IcsEvent { time: "16:30".into(), ..e };
+        let out = patch_event(&raw_with("DTSTART;TZID=America/New_York:20261214T080000"), &e2, "Europe/Rome").unwrap();
+        assert!(out.contains("DTSTART;TZID=America/New_York:20261214T103000\r\n"), "{out}");
+    }
+
+    #[test]
+    fn unsupported_rrule_still_repeats() {
+        let c = cal("BEGIN:VEVENT\r\nUID:h\r\nDTSTART:20261213T090000Z\r\nRRULE:FREQ=HOURLY;COUNT=3\r\nSUMMARY:Hourly\r\nEND:VEVENT");
+        assert!(!c.events.is_empty() && c.events.iter().all(|e| e.repeats));
     }
 
     #[test]
