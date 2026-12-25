@@ -6,25 +6,26 @@
 #   rootfs.tar.gz   the system: Alpine/postmarketOS, Cheip OS, this folder's overlay
 #   SHA256SUMS
 #
-#   LOCAL=<dir> sh devices/samsung-dreamlte/build.sh [output dir, default out]
+#   sh devices/samsung-dreamlte/build.sh [output dir, default out]
 #
 # Runs as root on aarch64 Alpine; a container is enough (no loop devices, no
 # mounts). With Docker, from the top of the repository:
 #
-#   docker run --rm --platform linux/arm64 -v "$PWD:/src" -v s8-work:/work -v <dir>:/local \
-#       -e LOCAL=/local -e WORK=/work alpine:latest sh /src/devices/samsung-dreamlte/build.sh /src/out
+#   docker run --rm --platform linux/arm64 -v "$PWD:/src" -v s8-work:/work -e WORK=/work \
+#       alpine:latest sh /src/devices/samsung-dreamlte/build.sh /src/out
 #
-# The chip firmware is not in the images: the phone copies it from its own SYSTEM
-# partition at the first start. LOCAL holds files of your own:
-#   stock-boot.img     any Samsung boot image of this phone: S-Boot wants its DTBH table
-#   authorized_keys    your ssh public key (optional, the only way in over ssh)
-#   *.nmconnection     Wi-Fi networks (optional)
+# Nothing of a particular phone is needed or put in: sources and packages are
+# downloaded, the chip firmware the phone copies from its own SYSTEM partition at
+# the first start. LOCAL=<dir> adds files of your own to an image for yourself:
+#   authorized_keys    your ssh public key (without it there is no ssh login)
+#   *.nmconnection     Wi-Fi networks
+#   cheip-skia/        a shell built with Skia (README, "GPU")
 # JOBS (default: up to 8), WORK (sources and build, about 6 GB, default /tmp/dreamlte),
 # CHANNEL (stable or test) and STAGE (all, kernel, rootfs) can be set.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
-if [ -z "${LOCAL:-}" ]; then echo "samsung-dreamlte: LOCAL is not set, nothing built (see README, Firmware)"; exit 0; fi
-LOCAL=$(cd "$LOCAL" && pwd); OUT=${1:-out}; mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd)
+if [ -n "${LOCAL:-}" ]; then LOCAL=$(cd "$LOCAL" && pwd); else LOCAL=/nonexistent; fi
+OUT=${1:-out}; mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd)
 WORK=${WORK:-/tmp/dreamlte}; mkdir -p "$WORK"; WORK=$(cd "$WORK" && pwd)
 N=$(nproc); [ "$N" -le 8 ] || N=8; JOBS=${JOBS:-$N}; STAGE=${STAGE:-all}
 REPO=$(cd "$HERE/../.." && pwd)
@@ -35,9 +36,6 @@ LINUX_REV=v7.4
 S8PLUS=https://github.com/proshiv85-byte/exynos8895-mainline
 S8PLUS_REV=8271a112ef9ea9913688bdcef0a5f76a4f5ab1d1
 
-for f in stock-boot.img; do
-	[ -e "$LOCAL/$f" ] || { echo "missing: $LOCAL/$f (see README, Firmware)" >&2; exit 1; }
-done
 [ "$(uname -m)" = aarch64 ] && [ -f /etc/alpine-release ] || { echo "run this on aarch64 Alpine (a container is fine)" >&2; exit 1; }
 
 apk add -q bash build-base bison flex bc perl python3 openssl-dev elfutils-dev linux-headers cpio dtc git \
@@ -111,7 +109,7 @@ if [ "$STAGE" != rootfs ]; then
 	M="make -s -C $WORK/linux O=$B ARCH=arm64 LOCALVERSION= -j$JOBS"
 	gcc -Os -static -nostdlib -fno-stack-protector -o "$WORK/rbt" "$WORK/s8plus/tools/rbt.c"
 	gcc -O2 -static -o "$WORK/devmem" "$WORK/s8plus/tools/devmem.c"
-	python3 "$WORK/s8plus/tools/extract-dtbh.py" "$LOCAL/stock-boot.img" "$WORK/dt.img" >/dev/null
+	python3 "$HERE/boot/mkdtbh.py" "$WORK/dt.img"
 	{ cat "$HERE/kernel/config-samsung-dreamlte.aarch64"; echo "CONFIG_INITRAMFS_SOURCE=\"$WORK/initramfs.cpio\""; } > "$WORK/config"
 	for slot in boot recovery; do
 		initramfs $slot
