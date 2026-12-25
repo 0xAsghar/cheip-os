@@ -113,7 +113,7 @@ if [ "$STAGE" != rootfs ]; then
 	{ cat "$HERE/kernel/config-samsung-dreamlte.aarch64"; echo "CONFIG_INITRAMFS_SOURCE=\"$WORK/initramfs.cpio\""; } > "$WORK/config"
 	for slot in boot recovery; do
 		initramfs $slot
-		cmp -s "$WORK/config" "$B/.config.in" || { cp "$WORK/config" "$B/.config"; $M olddefconfig; cp "$WORK/config" "$B/.config.in"; }
+		[ -s "$B/.config" ] && cmp -s "$WORK/config" "$B/.config.in" || { cp "$WORK/config" "$B/.config"; $M olddefconfig; cp "$WORK/config" "$B/.config.in"; }
 		$M Image exynos/exynos8895-dreamlte.dtb
 		make -s -C "$WORK/s8plus/shim" clean
 		make -s -C "$WORK/s8plus/shim" CROSS_COMPILE= IMAGE="$B/arch/arm64/boot/Image" \

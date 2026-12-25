@@ -27,19 +27,30 @@ get() { # from (under vendor), to (under the firmware directory)
 	echo "missing: $1"; missing=$((missing + 1))
 }
 if [ -n "$V" ]; then
-	# Wi-Fi and Bluetooth: the module in the phone is made by Semco or by Murata,
-	# each with a calibration of its own. TODO: ask the chip; until then Semco,
-	# or what /etc/s8-wifi-module says (semco, murata)
-	module=$(cat /etc/s8-wifi-module 2>/dev/null)
-	case "$module" in
-		murata) nvram=nvram.txt_murata_r020_b0 ;;
-		*) module=semco nvram=nvram.txt_r02j_b0 ;;
-	esac
-	echo "Wi-Fi module: $module"
+	# Wi-Fi and Bluetooth. S8s carry modules of Semco and Murata in several
+	# revisions, each with a calibration of its own. The driver reads the id from
+	# the module and asks for the file with that name (kernel patch 0085); ids as
+	# in Samsung's driver (vid_info[] in dhd_custom_cis.c)
 	get etc/wifi/bcmdhd_sta.bin_b0 brcm/brcmfmac4361-pcie.bin
 	get etc/wifi/bcmdhd_clm.blob brcm/brcmfmac4361-pcie.clm_blob
-	get etc/wifi/$nvram brcm/brcmfmac4361-pcie.txt
-	get firmware/bcm4361B0_$module.hcd brcm/BCM4347B0.hcd
+	while read -r nvram ids; do
+		for id in $ids; do get etc/wifi/nvram.txt_${nvram}_b0 brcm/brcmfmac4361-pcie.module-$id.txt; done
+	done <<-X
+		r01d 5133
+		r01f 6133 7133
+		r02g 6233
+		r01i 8133
+		r02j 8233
+		murata_r013 1322
+		murata_r014 1422 1522
+		murata_r020 2022 2122 2222 2322 2422
+		murata_r033 3022 3122 3222 3322 3422
+	X
+	# a module with another id: the most recent one
+	get etc/wifi/nvram.txt_r02j_b0 brcm/brcmfmac4361-pcie.txt
+	# Bluetooth: Semco's, s8-bt-module changes it when the module is Murata's
+	get firmware/bcm4361B0_semco.hcd brcm/BCM4347B0.hcd
+	for m in semco murata; do get firmware/bcm4361B0_$m.hcd s8/bt-$m.hcd; done
 	# sound
 	for f in calliope_sram.bin calliope_dram.bin calliope_iva.bin; do get firmware/$f ./$f; done
 	for f in AP_AUDIO_SLSI.bin APBargeIn_AUDIO_SLSI.bin APBiBF_AUDIO_SLSI.bin SoundBoosterParam.bin dsm.bin dsm_tune.bin; do

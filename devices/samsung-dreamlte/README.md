@@ -50,7 +50,7 @@ unlocked bootloader trips Knox for good. Only the Exynos **SM-G950F**.
    `build.sh`):
 
    ```sh
-   LOCAL=<your files> sh devices/samsung-dreamlte/build.sh out
+   LOCAL=<dir with authorized_keys> sh devices/samsung-dreamlte/build.sh out
    ```
 
 4. Download mode: with the phone off, hold Volume Down + Bixby + Power, then Volume Up.
@@ -92,15 +92,14 @@ takes them from Samsung's published kernel source, by commit and hash.
 
 Not every S8 is the same inside:
 
-| | made for | the other kind |
-|---|---|---|
-| Wi-Fi and Bluetooth module | Semco | Murata: write `murata` into `/etc/s8-wifi-module`; not tried, not detected yet |
-| Rear camera | Samsung S5K2L2 | Sony IMX333: no driver |
-| Front camera | Samsung S5K3H1 | Sony IMX320: no driver |
+- **Wi-Fi and Bluetooth module**, Semco or Murata in several revisions, each with a calibration of its own. The driver
+  reads the module's id and takes the file that belongs to it (0085), as Samsung's does. Tried on module `8233` (Semco
+  r02j); the others follow Samsung's table and wait for a phone that has one: `dmesg | grep module-` shows the id.
+- **Cameras.** Rear Samsung S5K2L2 and front Samsung S5K3H1 work. Phones with a Sony IMX333 or IMX320 have no driver for
+  it yet.
 
-`build.sh` wants a folder (`LOCAL`) with `stock-boot.img`: any Samsung `boot.img` of this phone. The bootloader wants its
-device tree table in every boot image. Optional: `authorized_keys` (your ssh key), `*.nmconnection` (Wi-Fi networks),
-`cheip-skia/` (below).
+`build.sh` needs nothing from a phone. For an image of your own, `LOCAL=<dir>` adds `authorized_keys` (your ssh key),
+`*.nmconnection` (Wi-Fi networks) and `cheip-skia/` (below).
 
 ## Kernel
 
@@ -119,6 +118,9 @@ DisplayPort, sensor hub, vibration, both cameras.
   (0084).
 - **No scan of the I2C buses.** The shell probes every address 40 s after its start. Here that is minutes of bus timeouts
   next to the PMIC and the charger: `s8-fix-helper` turns it off after every update.
+
+Samsung's bootloader wants a table with a device tree (DTBH) in every boot image. `boot/mkdtbh.py` makes one with no more
+than it looks for; the kernel uses its own device tree.
 
 ## GPU
 

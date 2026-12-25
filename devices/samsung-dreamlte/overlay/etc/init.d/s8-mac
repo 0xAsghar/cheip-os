@@ -8,6 +8,7 @@ depend() {
 
 start() {
 	ebegin "Setting the factory Bluetooth address"
+	/usr/libexec/s8/s8-bt-module > /var/log/s8-bt-module.log 2>&1
 	/usr/libexec/s8/s8-mac bluetooth
 	eend $?
 }
