@@ -17,7 +17,7 @@ use crate::caldav::Found;
 use crate::controller::{self, Shared, REMIND_MINUTES};
 use crate::dav::DavError;
 use crate::i18n::{tr, trf};
-use crate::store::{Account, Event, Store};
+use crate::store::{Account, Data, Event, Store};
 
 /// Accounts sync when the Calendar opens after this many seconds...
 pub const STALE_OPEN: i64 = 300;
@@ -27,6 +27,10 @@ const STALE_AUTO: i64 = 1800;
 const WAIT_MS: u64 = 3000;
 
 static BUSY: AtomicBool = AtomicBool::new(false);
+/// A sync could not run, or was cut short: the screen was off, the vault
+/// locked or the permission missing. True at first: a change may wait from
+/// before the shell started
+static LATER: AtomicBool = AtomicBool::new(true);
 static TURNS: Mutex<Turns> = Mutex::new(Turns { now: BTreeSet::new(), again: BTreeMap::new(), held: BTreeSet::new() });
 
 /// Which accounts sync now, and which come after
@@ -77,6 +81,12 @@ const STALE_MS: u64 = 500;
 const TRIES: u32 = 10;
 
 const NO_PERM: &str = "The Network permission is off for Calendar in Settings > Apps";
+
+/// May the accounts sync? Without the Calendar app nobody would see their
+/// events, and its data went with it
+fn allowed() -> bool {
+    !controller::removed("calendar") && crate::perms::allowed("calendar", "net")
+}
 
 fn no_pass() -> String {
     tr("Enter the password again: Settings > Accounts > Change password")
@@ -151,7 +161,11 @@ impl Desk for Ui {
         rx.recv().ok()
     }
     fn go_on(&self) -> bool {
-        !standby() && crate::perms::allowed("calendar", "net")
+        let on = !standby() && allowed();
+        if !on {
+            LATER.store(true, Ordering::SeqCst);
+        }
+        on
     }
     fn load(&self, cal: &str) -> Option<Vec<Item>> {
         crate::calcache::load(cal)
@@ -274,9 +288,17 @@ fn called(a: &Account) -> &str {
 }
 
 /// The accounts used for the Calendar whose last good sync is `older`
-/// seconds ago (0: all)
-fn due(accounts: &[Account], older: i64, now: i64) -> Vec<String> {
-    accounts.iter().filter(|a| a.cal && (older == 0 || now - a.last_sync >= older)).map(|a| a.id.clone()).collect()
+/// seconds ago (0: all), and those with a change to send
+fn due(d: &Data, older: i64, now: i64) -> Vec<String> {
+    let wait = unsent(d);
+    d.accounts.iter().filter(|a| a.cal && (older == 0 || now - a.last_sync >= older || wait.contains(&a.id))).map(|a| a.id.clone()).collect()
+}
+
+/// The accounts that did not get what they wait for: a change to send, or
+/// their first sync
+fn unsent(d: &Data) -> Vec<String> {
+    let has = |id: &str| d.account_cals.iter().any(|c| c.account == id && d.pending.iter().any(|p| p.cal == c.id));
+    d.accounts.iter().filter(|a| a.cal && (a.last_sync == 0 || has(&a.id))).map(|a| a.id.clone()).collect()
 }
 
 /// One account, now
@@ -288,7 +310,7 @@ pub fn sync_account(st: &Shared, account: &str, loud: bool) {
 /// user asked, say what goes wrong
 pub fn sync_all(st: &Shared, older: i64, loud: bool) {
     let Ok(s) = st.try_borrow() else { return };
-    let ids = due(&s.store.data.accounts, older, Local::now().timestamp());
+    let ids = due(&s.store.data, older, Local::now().timestamp());
     drop(s);
     start(st, ids, loud, loud);
 }
@@ -298,6 +320,22 @@ pub fn tick(st: &Shared) {
     sync_all(st, STALE_AUTO, false);
 }
 
+/// From the shell's clock, each second: what could not be sent goes up once
+/// the phone is in use again. Tried once each time, not over and over
+pub fn catch_up(ui: &crate::AppWindow, st: &Shared) {
+    if !LATER.load(Ordering::SeqCst) || ui.global::<crate::Shell>().get_screen() == crate::ScreenId::Lock || !vault_open() {
+        return;
+    }
+    if standby() || !allowed() {
+        return;
+    }
+    let Ok(s) = st.try_borrow() else { return };
+    LATER.store(false, Ordering::SeqCst);
+    let ids = unsent(&s.store.data);
+    drop(s);
+    start(st, ids, false, true);
+}
+
 /// Something was changed on the phone: it goes up in a few seconds
 pub fn changed(st: &Shared) {
     thread_local! { static WAIT: RefCell<Option<slint::Timer>> = const { RefCell::new(None) }; }
@@ -305,7 +343,7 @@ pub fn changed(st: &Shared) {
     let t = slint::Timer::default();
     t.start(slint::TimerMode::SingleShot, std::time::Duration::from_millis(WAIT_MS), move || {
         let ids = match st.try_borrow() {
-            Ok(s) => due(&s.store.data.accounts, 0, 0),
+            Ok(s) => due(&s.store.data, 0, 0),
             Err(_) => return changed(&st),
         };
         start(&st, ids, false, true);
@@ -319,14 +357,20 @@ fn start(st: &Shared, ids: Vec<String>, loud: bool, must: bool) {
     if ids.is_empty() {
         return;
     }
-    if !crate::perms::allowed("calendar", "net") {
+    if !allowed() {
+        LATER.store(true, Ordering::SeqCst);
         if loud {
-            toast(NO_PERM);
+            if controller::removed("calendar") {
+                toast(&tr("Calendar is not installed. Get it again from the Store"));
+            } else {
+                toast(NO_PERM);
+            }
         }
         return;
     }
     // what waits in the queue goes up when the screen is back on
     if standby() {
+        LATER.store(true, Ordering::SeqCst);
         return;
     }
     if BUSY.swap(true, Ordering::SeqCst) {
@@ -367,8 +411,11 @@ fn start(st: &Shared, ids: Vec<String>, loud: bool, must: bool) {
     // the passwords are in the vault: still locked until the first unlock
     if jobs.is_empty() {
         BUSY.store(false, Ordering::SeqCst);
-        if loud && none.is_empty() {
-            toast("Unlock the phone to update your calendars");
+        if none.is_empty() {
+            LATER.store(true, Ordering::SeqCst);
+            if loud {
+                toast("Unlock the phone to update your calendars");
+            }
         }
         return;
     }
@@ -879,6 +926,28 @@ mod tests {
     }
 
     #[test]
+    fn what_waits_is_due_however_fresh_the_last_sync() {
+        let mut s = Store::memory(Data::default());
+        for _ in 0..3 {
+            let id = s.add_account(Account { cal: true, last_sync: 1000, ..Default::default() });
+            let _ = s.set_account_cals(&id, &[crate::caldav::RemoteCal { href: format!("https://{id}.example.test/c/"), name: "Home".into(), writable: true, ..Default::default() }]);
+        }
+        assert!(unsent(&s.data).is_empty());
+        assert!(due(&s.data, 300, 1100).is_empty());
+        s.queue(crate::store::Pending { cal: "a2/c2".into(), href: "https://a2.example.test/c/1.ics".into(), op: "put".into(), ..Default::default() });
+        assert_eq!(unsent(&s.data), ["a2"]);
+        assert_eq!(due(&s.data, 300, 1100), ["a2"], "a change does not wait for the others to get old");
+        assert_eq!(due(&s.data, 300, 1300), ["a1", "a2", "a3"]);
+        assert_eq!(due(&s.data, 0, 1100), ["a1", "a2", "a3"]);
+        // added while the screen was off: never synced
+        s.data.accounts[2].last_sync = 0;
+        assert_eq!(unsent(&s.data), ["a2", "a3"]);
+        // not used for the Calendar
+        s.data.accounts[1].cal = false;
+        assert_eq!((unsent(&s.data), due(&s.data, 300, 1100)), (ids(&["a3"]), ids(&["a3"])));
+    }
+
+    #[test]
     fn a_missing_password_is_not_a_locked_phone() {
         let there = || accounts(&["a1", "a2"]);
         let pass = |id: &str| (id == "a1").then(|| "p".to_string());
@@ -961,7 +1030,7 @@ mod tests {
     #[test]
     fn accounts_that_are_due() {
         let a = |id: &str, last_sync, cal| Account { id: id.into(), last_sync, cal, ..Default::default() };
-        let v = [a("a1", 1000, true), a("a2", 100, true), a("a3", 0, false)];
+        let v = Data { accounts: vec![a("a1", 1000, true), a("a2", 100, true), a("a3", 0, false)], ..Default::default() };
         assert_eq!(due(&v, 300, 1200), ["a2"]);
         assert_eq!(due(&v, 200, 1200), ["a1", "a2"]);
         assert_eq!(due(&v, 0, 0), ["a1", "a2"], "contacts only: not ours");

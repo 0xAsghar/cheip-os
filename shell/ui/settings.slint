@@ -342,11 +342,15 @@ component AccountSheet inherits Dialog {
 component AccountButtons inherits HorizontalLayout {
     in property <string> label;
     callback go();
+    // Cancel comes where the other button was: the second of two quick taps
+    // on that one is not meant for it
+    property <bool> fresh: false;
+    Timer { interval: 600ms; running: root.fresh; triggered => { root.fresh = false; } }
     spacing: 8px;
     if Settings.acc-checking: CheipLoader { size: 32px; y: 4px; }
     DialogText { text: Settings.acc-checking ? @tr("Checking…") : ""; horizontal-stretch: 1; vertical-alignment: center; }
-    PillButton { label: @tr("Cancel"); clicked => { Settings.acc-close(); } }
-    if !Settings.acc-checking: PillButton { label: root.label; solid: true; clicked => { root.go(); } }
+    PillButton { label: @tr("Cancel"); clicked => { if (!root.fresh) { Settings.acc-close(); } } }
+    if !Settings.acc-checking: PillButton { label: root.label; solid: true; clicked => { root.go(); root.fresh = Settings.acc-checking; } }
 }
 
 // Adding a calendar account. It lives only while it is open, and so does

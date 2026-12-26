@@ -1704,6 +1704,8 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
                 d.alarms.clear();
                 s.store.save();
                 crate::ctl_clock::push_alarms(&ui, &[]);
+                // the events are on the home screen too
+                crate::controller::push_calendar(&ui, &s);
                 toast(&ui, "All data erased");
             }
             show(&ui, &s);

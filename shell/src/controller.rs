@@ -4529,6 +4529,9 @@ pub fn start_timers(ui: &AppWindow, st: &Shared) -> Vec<slint::Timer> {
                     }
                 }
                 crate::ctl_caldav::pump();
+                if let Some(st) = shared() {
+                    crate::ctl_caldav::catch_up(&ui, &st);
+                }
                 // accounts: every half hour, screen on
                 if n % 1800 == 900 && !ui.global::<Shell>().get_screen_off() {
                     if let Some(st) = shared() {
