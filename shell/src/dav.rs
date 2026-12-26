@@ -10,6 +10,8 @@ pub struct Resp {
     pub location: String,
     pub etag: String,
     pub body: String,
+    /// the body was over `MAX_BODY`: `body` is left empty, never cut
+    pub too_big: bool,
 }
 
 /// Sends one request, without following redirects
@@ -45,10 +47,18 @@ impl Basic {
 /// Most of a reply we read: a big calendar is a few MB
 pub const MAX_BODY: u64 = 8 * 1024 * 1024;
 
+/// The whole body, or None when it is over `max` bytes
+#[cfg_attr(not(feature = "native"), allow(dead_code))]
+fn read_body(r: impl std::io::Read, max: u64) -> std::io::Result<Option<Vec<u8>>> {
+    use std::io::Read;
+    let mut b = Vec::new();
+    r.take(max + 1).read_to_end(&mut b)?;
+    Ok((b.len() as u64 <= max).then_some(b))
+}
+
 #[cfg(feature = "native")]
 impl Http for Basic {
     fn send(&self, method: &str, url: &str, headers: &[(&str, &str)], body: &str) -> Result<Resp, String> {
-        use std::io::Read;
         // the same timeout as the calendar links (ctl_cal::fetch)
         let agent = ureq::AgentBuilder::new().redirects(0).timeout(std::time::Duration::from_secs(30)).user_agent("CheipOS (calendar)").build();
         let mut req = agent.request(method, url);
@@ -64,9 +74,9 @@ impl Http for Basic {
         let status = r.status();
         let location = r.header("Location").unwrap_or("").to_string();
         let etag = r.header("ETag").unwrap_or("").to_string();
-        let mut b = Vec::new();
-        r.into_reader().take(MAX_BODY).read_to_end(&mut b).map_err(|e| e.to_string())?;
-        Ok(Resp { status, location, etag, body: String::from_utf8_lossy(&b).into_owned() })
+        let b = read_body(r.into_reader(), MAX_BODY).map_err(|e| e.to_string())?;
+        let too_big = b.is_none();
+        Ok(Resp { status, location, etag, body: String::from_utf8_lossy(&b.unwrap_or_default()).into_owned(), too_big })
     }
     fn auth(&self) -> Option<String> {
         Some(self.header())
@@ -85,6 +95,8 @@ pub enum DavError {
     NotFound,
     /// 507: the account is full
     Full,
+    /// an answer over `MAX_BODY`
+    TooBig,
     Status(u16),
     Net(String),
 }
@@ -97,6 +109,9 @@ pub struct Entry {
     /// the 200 propstat, else the response's own status (404: deleted, in
     /// a sync report)
     pub status: u16,
+    /// the response's own status, 0 when it has only propstats. In a sync
+    /// report only a 404 here means deleted (RFC 6578)
+    pub own_status: u16,
     pub etag: String,
     pub ctag: String,
     pub sync_token: String,
@@ -205,8 +220,9 @@ pub fn parse_multi(xml: &str) -> Result<Multi, String> {
                 }
             }
         }
+        e.own_status = child(&n, NS_DAV, "status").map(|s| status_code(&text(&s))).unwrap_or(0);
         if e.status == 0 {
-            e.status = child(&n, NS_DAV, "status").map(|s| status_code(&text(&s))).filter(|&c| c != 0).unwrap_or(first);
+            e.status = if e.own_status != 0 { e.own_status } else { first };
         }
         out.entries.push(e);
     }
@@ -306,6 +322,7 @@ pub fn request(http: &dyn Http, method: &str, url: &str, depth: Option<&str>, bo
             404 => return Err(DavError::NotFound),
             507 => return Err(DavError::Full),
             s if s >= 400 => return Err(DavError::Status(s)),
+            _ if r.too_big => return Err(DavError::TooBig),
             _ => return Ok((at, r)),
         }
     }
@@ -365,7 +382,7 @@ mod tests {
         fn send(&self, method: &str, url: &str, headers: &[(&str, &str)], _body: &str) -> Result<Resp, String> {
             self.calls.borrow_mut().push((method.into(), url.into(), headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()));
             let (status, location) = self.answers.borrow_mut().pop().unwrap_or((200, String::new()));
-            Ok(Resp { status, location, etag: String::new(), body: String::new() })
+            Ok(Resp { status, location, ..Default::default() })
         }
         fn auth(&self) -> Option<String> {
             Some("Basic dGVzdDp4".into())
@@ -595,6 +612,30 @@ mod tests {
             }
         }
         assert!(matches!(request(&Down, "GET", "https://example.test/", None, "", &[]), Err(DavError::Net(_))));
+    }
+
+    #[test]
+    fn too_big_is_an_error_not_a_cut_body() {
+        assert_eq!(read_body(&b"12345"[..], 5).unwrap().as_deref(), Some(&b"12345"[..]));
+        assert_eq!(read_body(&b"123456"[..], 5).unwrap(), None);
+        struct Big(u16);
+        impl Http for Big {
+            fn send(&self, _: &str, _: &str, _: &[(&str, &str)], _: &str) -> Result<Resp, String> {
+                Ok(Resp { status: self.0, too_big: true, ..Default::default() })
+            }
+        }
+        assert_eq!(request(&Big(207), "REPORT", "https://example.test/", None, "", &[]).unwrap_err(), DavError::TooBig);
+        // the status says more than the size
+        assert_eq!(request(&Big(401), "REPORT", "https://example.test/", None, "", &[]).unwrap_err(), DavError::Auth);
+    }
+
+    #[test]
+    fn own_status_is_not_the_propstat_one() {
+        let x = r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/a</d:href><d:status>HTTP/1.1 404 Not Found</d:status></d:response>
+            <d:response><d:href>/b</d:href><d:propstat><d:prop><d:getetag/></d:prop><d:status>HTTP/1.1 404 Not Found</d:status></d:propstat></d:response></d:multistatus>"#;
+        let m = parse_multi(x).unwrap();
+        assert_eq!((m.entries[0].status, m.entries[0].own_status), (404, 404));
+        assert_eq!((m.entries[1].status, m.entries[1].own_status), (404, 0));
     }
 
     #[test]

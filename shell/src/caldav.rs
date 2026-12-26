@@ -59,13 +59,21 @@ pub struct SyncOut {
     pub fetched: Vec<(String, String, String)>,
     /// (href, etag) outside the window: keep no text for these
     pub index: Vec<(String, String)>,
+    /// Gone from the server, OR no longer in the window: do not tell the
+    /// user these were deleted, and do not drop queued edits for them
     pub removed: Vec<String>,
-    /// To store for the next sync, always (also when `unchanged`). They
-    /// stay behind when something could not be read, so it is asked again
+    /// To store for the next sync, always (also when `unchanged`). When
+    /// not `complete`, `sync_token` is the old one (empty if there was
+    /// none, or the server refused it) and `ctag` may be empty: the next
+    /// sync then covers the same changes again
     pub ctag: String,
     pub sync_token: String,
     /// nothing to fetch, index or remove
     pub unchanged: bool,
+    /// False when the server left out a resource it was asked for, or its
+    /// list of the window was cut short or in doubt. Only a complete
+    /// daily pass counts as done
+    pub complete: bool,
 }
 
 const PRINCIPAL: &str = r#"<?xml version="1.0" encoding="utf-8"?>
@@ -221,17 +229,32 @@ impl<'a> Sync<'a> {
     }
 
     /// Reads the wanted resources into `out`. False when the server left
-    /// some without an answer: those are in no list
+    /// some without an answer: those are in no list. A group too big for
+    /// one answer is asked for in halves; a resource too big by itself
+    /// goes to `index`, so that it does not hold up the rest for good
     fn fetch(&self, want: &Wanted, out: &mut SyncOut) -> Result<bool, DavError> {
         let mut all = true;
         let want: Vec<_> = want.iter().collect();
-        for group in want.chunks(GROUP) {
+        let mut groups: Vec<&[_]> = want.chunks(GROUP).rev().collect();
+        while let Some(group) = groups.pop() {
             let hrefs: String = group.iter().map(|(_, (href, _))| format!("<d:href>{}</d:href>", escape(&path(href)))).collect();
             let mut left: HashMap<&str, &(String, String)> = group.iter().map(|(k, v)| (k.as_str(), *v)).collect();
-            for e in self.report(&MULTIGET.replace("{hrefs}", &hrefs), "1")?.entries {
+            let m = match self.report(&MULTIGET.replace("{hrefs}", &hrefs), "1") {
+                Err(DavError::TooBig) => {
+                    if let [(_, one)] = group {
+                        out.index.push((*one).clone());
+                    } else {
+                        let (a, b) = group.split_at(group.len() / 2);
+                        groups.extend([b, a]);
+                    }
+                    continue;
+                }
+                r => r?,
+            };
+            for e in m.entries {
                 let key = self.key(&e.href);
                 let read = e.status == 200 && !e.data.trim().is_empty();
-                if !read && !matches!(e.status, 404 | 410) {
+                if !read && !matches!(e.own_status, 404 | 410) {
                     continue;
                 }
                 let Some((href, listed)) = left.remove(key.as_str()) else { continue };
@@ -266,7 +289,7 @@ impl<'a> Sync<'a> {
                 if e.status == 507 {
                     more = true;
                 } else if let Some((key, href)) = self.member(&e.href) {
-                    seen.insert(key, (href, (!matches!(e.status, 404 | 410)).then_some(e.etag)));
+                    seen.insert(key, (href, (e.own_status != 404).then_some(e.etag)));
                 }
             }
             let moved = !m.sync_token.is_empty() && m.sync_token != token;
@@ -293,8 +316,8 @@ impl<'a> Sync<'a> {
                 Some(_) => {}
             }
         }
-        let all = self.fetch(&want, &mut out)?;
-        out.sync_token = if all { token } else { self.s.sync_token.to_string() };
+        out.complete = self.fetch(&want, &mut out)?;
+        out.sync_token = if out.complete { token } else { self.s.sync_token.to_string() };
         Ok(Some(out))
     }
 
@@ -334,6 +357,7 @@ impl<'a> Sync<'a> {
         if doubt && !out.fetched.is_empty() {
             whole = false;
         }
+        out.complete = whole;
         if whole {
             out.sync_token = now.sync_token;
             out.ctag = now.ctag;
@@ -357,7 +381,7 @@ impl<'a> Sync<'a> {
         }
         let now = self.state()?;
         if !s.ctag.is_empty() && now.ctag == s.ctag {
-            return Ok(SyncOut { ctag: now.ctag, sync_token: now.sync_token, ..Default::default() });
+            return Ok(SyncOut { ctag: now.ctag, sync_token: now.sync_token, complete: true, ..Default::default() });
         }
         self.window(now, "")
     }
@@ -394,6 +418,9 @@ mod tests {
         body: String,
     }
 
+    /// As a body: the server sent more than we read
+    const TOO_BIG: &str = "(too big)";
+
     type Answer = Result<(u16, String), String>;
 
     /// Answers through a function of the call, and records every call
@@ -426,7 +453,8 @@ mod tests {
             roxmltree::Document::parse(body).unwrap_or_else(|e| panic!("{e}: {body}"));
             self.calls.borrow_mut().push(c.clone());
             let (status, body) = (self.answer)(&c)?;
-            Ok(Resp { status, body, ..Default::default() })
+            let too_big = body == TOO_BIG;
+            Ok(Resp { status, body: if too_big { String::new() } else { body }, too_big, ..Default::default() })
         }
     }
 
@@ -628,6 +656,7 @@ mod tests {
             k => panic!("{k}"),
         });
         let o = sync(&f, &SyncIn { daily: true, ..input("c1", "t1", &k) }).unwrap();
+        assert!(o.complete);
         assert_eq!(hrefs(&o), [url("a.ics")]);
         assert!(o.removed.is_empty() && o.index.is_empty());
         assert_eq!(o.sync_token, "t1");
@@ -638,7 +667,7 @@ mod tests {
         let k = [known("a.ics", "1", true)];
         let f = Fake::new(|_| props("", "c1"));
         let o = sync(&f, &input("c1", "", &k)).unwrap();
-        assert!(o.unchanged && o.removed.is_empty());
+        assert!(o.unchanged && o.complete && o.removed.is_empty());
         assert_eq!(o.ctag, "c1");
         assert_eq!(f.kinds(), ["props"]);
     }
@@ -777,6 +806,7 @@ mod tests {
         let o = sync(&f, &input("c1", "", &k)).unwrap();
         assert_eq!(f.kinds(), ["props", "query", "multiget"]);
         assert_eq!(o.removed, [url("a.ics"), url("b.ics")]);
+        assert!(o.complete);
         assert_eq!(o.sync_token, "t2");
         // they are all there: the list was wrong, so ask it again next time
         let f = Fake::new(|c| match kind(c) {
@@ -785,7 +815,7 @@ mod tests {
             _ => all_data(c),
         });
         let o = sync(&f, &input("c1", "", &k)).unwrap();
-        assert!(o.removed.is_empty());
+        assert!(o.removed.is_empty() && !o.complete);
         assert_eq!((o.sync_token.as_str(), o.ctag.as_str()), ("", ""));
     }
 
@@ -798,7 +828,7 @@ mod tests {
             k => panic!("{k}"),
         });
         let o = sync(&f, &SyncIn { daily: true, ..input("c1", "t1", &k) }).unwrap();
-        assert!(o.removed.is_empty() && o.fetched.is_empty());
+        assert!(o.removed.is_empty() && o.fetched.is_empty() && !o.complete);
         assert_eq!((o.sync_token.as_str(), o.ctag.as_str()), ("t1", ""));
     }
 
@@ -818,12 +848,14 @@ mod tests {
         assert_eq!(o.removed, [url("d.ics")]);
         // the token stays, so the next report lists them again
         assert_eq!(o.sync_token, "t1");
+        assert!(!o.complete);
         // next time: a.ics is known by now and not fetched twice
         let k = [known("a.ics", "1", true), known("b.ics", "0", true), known("c.ics", "0", true)];
         let f = Fake::new(|c| if kind(c) == "delta" { answer(c) } else { all_data(c) });
         let o = sync(&f, &input("", "t1", &k)).unwrap();
         assert_eq!(hrefs(&o), ["b.ics", "c.ics", "d.ics", "e.ics"].map(url));
         assert_eq!(o.sync_token, "t2");
+        assert!(o.complete);
         // a first sync with a hole starts over: no token, no ctag
         let f = Fake::new(|c| match kind(c) {
             "props" => props("t2", "c2"),
@@ -832,6 +864,112 @@ mod tests {
         });
         let o = sync(&f, &input("", "", &[])).unwrap();
         assert_eq!((o.sync_token.as_str(), o.ctag.as_str()), ("", ""));
+    }
+
+    #[test]
+    fn incomplete_daily_pass() {
+        let k = [known("a.ics", "1", false)];
+        let f = Fake::new(|c| match kind(c) {
+            "props" => props("t2", "c2"),
+            "query" => multi(&tag(&format!("{DIR}a.ics"), "1")),
+            _ => multi(""),
+        });
+        let o = sync(&f, &SyncIn { daily: true, ..input("c1", "t1", &k) }).unwrap();
+        assert!(!o.complete && o.unchanged);
+        assert_eq!(o.sync_token, "t1");
+    }
+
+    #[test]
+    fn too_big_group_is_split() {
+        let f = Fake::new(|c| match kind(c) {
+            "delta" => multi(&((10..70).map(|i| tag(&format!("{DIR}e{i}.ics"), "1")).collect::<String>() + &token("t2"))),
+            _ if asked(c).len() > 13 => Ok((207, TOO_BIG.into())),
+            _ => all_data(c),
+        });
+        let o = sync(&f, &input("", "t1", &[])).unwrap();
+        // 50 -> 25 + 25 -> 12 + 13 each, then the last 10
+        assert_eq!(f.calls.borrow()[1..].iter().map(|c| asked(c).len()).collect::<Vec<_>>(), [50, 25, 12, 13, 25, 12, 13, 10]);
+        assert_eq!(hrefs(&o), (10..70).map(|i| url(&format!("e{i}.ics"))).collect::<Vec<_>>());
+        assert!(o.complete && o.index.is_empty());
+        assert_eq!(o.sync_token, "t2");
+    }
+
+    #[test]
+    fn one_too_big_resource_is_only_indexed() {
+        let k = [known("b.ics", "0", true)];
+        let f = Fake::new(|c| match kind(c) {
+            "delta" => multi(&(["a", "b", "c", "d"].map(|n| tag(&format!("{DIR}{n}.ics"), "1")).concat() + &token("t2"))),
+            _ if asked(c).iter().any(|h| h.ends_with("/b.ics")) => Ok((207, TOO_BIG.into())),
+            _ => all_data(c),
+        });
+        let o = sync(&f, &input("", "t1", &k)).unwrap();
+        assert_eq!(hrefs(&o), ["a.ics", "c.ics", "d.ics"].map(url));
+        assert_eq!(o.index, [(url("b.ics"), "1".to_string())]);
+        assert!(o.complete && o.removed.is_empty());
+        assert_eq!(o.sync_token, "t2");
+    }
+
+    #[test]
+    fn unreadable_multiget_is_not_split() {
+        let f = Fake::new(|c| match kind(c) {
+            "delta" => multi(&(["a", "b"].map(|n| tag(&format!("{DIR}{n}.ics"), "1")).concat() + &token("t2"))),
+            _ => Ok((200, "<html>sign in</html>".into())),
+        });
+        assert!(matches!(sync(&f, &input("", "t1", &[])), Err(DavError::Net(_))));
+        assert_eq!(f.kinds(), ["delta", "multiget"]);
+    }
+
+    #[test]
+    fn only_a_response_404_means_deleted() {
+        // a.ics has no etag to give, which is not the same as deleted
+        let no_etag = |h: &str| format!("<d:response><d:href>{h}</d:href><d:propstat><d:prop><d:getetag/></d:prop><d:status>HTTP/1.1 404 Not Found</d:status></d:propstat></d:response>");
+        let k = [known("a.ics", "1", true), known("b.ics", "1", true)];
+        let delta = multi(&(no_etag(&format!("{DIR}a.ics")) + &bare(&format!("{DIR}b.ics"), 404) + &token("t2")));
+        let f = Fake::new(|c| if kind(c) == "delta" { delta.clone() } else { all_data(c) });
+        let o = sync(&f, &input("", "t1", &k)).unwrap();
+        assert_eq!(hrefs(&o), [url("a.ics")]);
+        assert_eq!(o.removed, [url("b.ics")]);
+        // the same answer to the multiget does not delete it either
+        let f = Fake::new(|c| if kind(c) == "delta" { delta.clone() } else { multi(&no_etag(&asked(c)[0])) });
+        let o = sync(&f, &input("", "t1", &k)).unwrap();
+        assert_eq!(o.removed, [url("b.ics")]);
+        assert!(!o.complete);
+    }
+
+    #[test]
+    fn deleted_then_changed_across_parts() {
+        let k = [known("a.ics", "0", true)];
+        let f = Fake::new(|c| match kind(c) {
+            "delta" if c.body.contains(">t1<") => multi(&(bare(&format!("{DIR}a.ics"), 404) + &bare(DIR, 507) + &token("t2"))),
+            "delta" => multi(&(tag(&format!("{DIR}a.ics"), "2") + &token("t3"))),
+            _ => all_data(c),
+        });
+        let o = sync(&f, &input("", "t1", &k)).unwrap();
+        assert_eq!(hrefs(&o), [url("a.ics")]);
+        assert!(o.removed.is_empty());
+        assert_eq!(o.sync_token, "t3");
+    }
+
+    #[test]
+    fn leaving_the_window() {
+        let k = [known("a.ics", "1", true), known("b.ics", "1", true)];
+        // moved to a far day: the delta brings it, only the etag is kept
+        let f = Fake::new(|c| match kind(c) {
+            "delta" => multi(&(tag(&format!("{DIR}a.ics"), "2") + &token("t2"))),
+            _ => multi(&data(&format!("{DIR}a.ics"), "2", "20300101")),
+        });
+        let o = sync(&f, &input("", "t1", &k)).unwrap();
+        assert_eq!(o.index, [(url("a.ics"), "2".to_string())]);
+        assert!(o.fetched.is_empty() && o.removed.is_empty());
+        // the days went by: the daily pass no longer lists it
+        let f = Fake::new(|c| match kind(c) {
+            "props" => props("t2", "c2"),
+            "query" => multi(&tag(&format!("{DIR}b.ics"), "1")),
+            k => panic!("{k}"),
+        });
+        let o = sync(&f, &SyncIn { daily: true, ..input("c1", "t1", &k) }).unwrap();
+        assert_eq!(o.removed, [url("a.ics")]);
+        assert!(o.complete && o.fetched.is_empty() && o.index.is_empty());
     }
 
     #[test]
