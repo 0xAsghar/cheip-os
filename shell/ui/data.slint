@@ -1048,6 +1048,24 @@ export global Settings {
     in property <string> name-title;
     in property <string> name-text;
     callback name-done(string);
+    // Settings > Accounts: the sheet that adds a calendar account. The
+    // password is only in its field, which goes away with the sheet
+    in property <bool> acc-open: false;
+    in property <bool> acc-checking: false;
+    in property <string> acc-error: "";
+    // the calendars of the account just added; none: still the form
+    in property <[string]> acc-found;
+    // email or username, server, password
+    callback add-account(string, string, string);
+    // the hint for the email of a known provider ("" when not known)
+    pure callback acc-hint(string) -> string;
+    // closes the sheet and the question; a running check adds nothing
+    callback acc-close();
+    // the question before the account with this id is removed ("": none)
+    in property <string> acc-ask-id: "";
+    in property <string> acc-ask-title;
+    in property <string> acc-ask-text;
+    callback remove-account(string);
     in-out property <string> page: "";
     // Lock screen setup: 1 choose a PIN, 2 a pattern; verify the current one first
     in-out property <int> lock-setup: 0;

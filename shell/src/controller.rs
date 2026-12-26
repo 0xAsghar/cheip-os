@@ -444,6 +444,14 @@ pub fn ui_handle() -> Option<AppWindow> {
     UI.with(|u| u.borrow().as_ref().and_then(|w| w.upgrade()))
 }
 
+/// Settings opened on one of its pages, from another app. Call it with the
+/// state free
+pub fn open_settings_page(ui: &AppWindow, page: &str) {
+    let w = ui.window().size().to_logical(ui.window().scale_factor());
+    ui.global::<Shell>().invoke_open_app("settings".into(), w.width / 2.0 - 28.0, w.height / 2.0, 56.0);
+    ui.global::<Settings>().invoke_open_page(page.into());
+}
+
 /// Percorso dell'icona di un'app (stesse icone del launcher)
 pub fn icon_path(app_id: &str) -> String {
     ui_handle().map(|ui| glyph(&ui, app_id).to_string()).unwrap_or_default()

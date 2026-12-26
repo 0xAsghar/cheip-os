@@ -23,6 +23,7 @@ pub mod controller;
 pub mod ctl_cal;
 pub mod calsync;
 pub mod ctl_caldav;
+pub mod ctl_accounts;
 pub mod ctl_comm;
 pub mod ctl_files;
 pub mod ctl_settings;

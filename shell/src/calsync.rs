@@ -2781,6 +2781,35 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_after_a_second_move_made_while_the_first_was_on_its_way() {
+        for refused in [false, true] {
+            let (p, h) = two_accounts();
+            h.cals.borrow_mut().extend(["work", "home"]);
+            p.sync(&h);
+            let home = p.store.borrow().data.account_cals.iter().find(|c| c.name == "home").unwrap().id.clone();
+            let p = std::rc::Rc::new(p);
+            move_to(&p, "A", &home);
+            // the copy gets to "home", and is moved on before the answer
+            let q = p.clone();
+            *h.during.borrow_mut() = Some(("put", Box::new(move || move_to(&q, "A", "a2/c2"))));
+            p.sync(&h);
+            p.rename("A", "A2");
+            h.fail("put", Fault::Status(403));
+            p.sync_as(&h, "a2");
+            let e = p.event("A2");
+            assert_eq!(e.cal, home, "one step back, with the edit");
+            assert!(p.queue().iter().all(|w| w.moved.is_none()), "the event is safe in home: the original in work can go");
+            if refused {
+                h.fail("put", Fault::Status(403));
+            }
+            p.sync(&h);
+            p.sync(&h);
+            settled(&p, &h, &[if refused { "A" } else { "A2" }]);
+            assert_eq!(there(&h), ["/cal/home"], "refused {refused}");
+        }
+    }
+
+    #[test]
     fn an_edit_with_the_move_while_another_is_on_its_way() {
         for shy in [false, true] {
             let (p, h) = two_calendars();

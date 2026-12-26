@@ -394,6 +394,7 @@ export component Field inherits Rectangle {
     in property <InputType> kind: InputType.text;
     callback accepted(string);
     callback edited(string);
+    out property <bool> has-focus: input.has-focus;
     // Password fields: the eye button shows the text in clear
     property <bool> secret: root.kind == InputType.password;
     property <bool> reveal: false;

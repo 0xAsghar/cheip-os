@@ -97,7 +97,8 @@ fn show() {
     let (Some(ui), Some(st)) = (controller::ui_handle(), controller::shared()) else { return };
     if let Ok(s) = st.try_borrow() {
         controller::push_calendar(&ui, &s);
-    };
+    }
+    crate::ctl_accounts::synced(&ui);
 }
 
 /// What is still to be told: each says what became of a change, so none
@@ -138,7 +139,7 @@ fn say(toasts: Vec<String>) {
 }
 
 /// `text` is in the user's language already, or is one `toast` translates
-fn tell(text: String) {
+pub fn tell(text: String) {
     TOASTS.with(|t| t.borrow_mut().add(text));
     pump();
 }
@@ -288,6 +289,9 @@ impl Drop for End {
             let loud = again.values().any(|l| *l);
             if let Some(st) = controller::shared() {
                 start(&st, again.into_keys().collect(), loud, true);
+            }
+            if let Some(ui) = controller::ui_handle() {
+                crate::ctl_accounts::synced(&ui);
             }
         });
     }

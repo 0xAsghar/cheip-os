@@ -1026,7 +1026,13 @@ impl Store {
         self.data.events.push(event.clone());
         match change {
             Some(mut p) => {
-                self.follow_move(cal, href, &p.cal, &p.href);
+                if p.is_new {
+                    self.follow_move(cal, href, &p.cal, &p.href);
+                } else {
+                    // the event is on the server there already: whether this
+                    // change is taken or not, where it was before can go
+                    self.release_move(cal, href);
+                }
                 self.data.last_pending += 1;
                 p.seq = self.data.last_pending;
                 self.data.pending.push(p);

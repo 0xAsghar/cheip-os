@@ -133,6 +133,67 @@ fn demo_home(home: &std::path::Path) {
     std::fs::write(home.join("Downloads/Speed Launcher.apk"), cheip_shell::apk::demo_apk("org.cheipstudio.speedlauncher", "2.4.0", 24, 26)).unwrap();
 }
 
+/// Settings > Accounts: an account's page, the question before it goes, and
+/// the sheet that adds one, typed in as a user would
+fn account_shots(ctx: &mut Ctx, ui: &AppWindow) {
+    let window = ctx.window.clone();
+    let write = |t: &str| {
+        for c in t.chars() {
+            let text: slint::SharedString = c.into();
+            window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            window.dispatch_event(WindowEvent::KeyReleased { text });
+        }
+    };
+    let set = ui.global::<Settings>();
+    let mut snap = |name: &str, ms: u64| {
+        ctx.advance(ms);
+        ctx.shot(name);
+    };
+    set.invoke_row_clicked("nav:account:a2".into());
+    snap("settings-account-failed", 500);
+    set.invoke_back();
+    set.invoke_row_clicked("nav:account:a1".into());
+    snap("settings-account", 500);
+    set.invoke_row_clicked("act:accask:a1".into());
+    snap("settings-account-remove", 400);
+    set.invoke_acc_close();
+    set.invoke_back();
+    set.invoke_row_clicked("act:accadd".into());
+    snap("settings-add-account", 600);
+    // enter goes to the next field; nothing typed in the server
+    write("ada");
+    write("\n");
+    snap("settings-add-account-server", 500);
+    write("\n");
+    snap("settings-add-account-password", 500);
+    write("secret");
+    write("\n");
+    snap("settings-add-account-no-server", 500);
+    set.set_acc_error("".into());
+    set.set_acc_checking(true);
+    snap("settings-add-account-checking", 300);
+    set.invoke_acc_close();
+    snap("settings-accounts-again", 300);
+    set.invoke_row_clicked("act:accadd".into());
+    snap("settings-add-account-empty", 300);
+    write("ada@icloud.com\n");
+    snap("settings-add-account-icloud", 600);
+    set.set_acc_found(controller::model(vec!["Home".into(), "Work".into(), "Holidays".into()]));
+    snap("settings-account-added", 400);
+    set.invoke_acc_close();
+    ui.global::<Style>().invoke_set_theme(1);
+    snap("settings-accounts-light", 500);
+    set.invoke_row_clicked("act:accadd".into());
+    snap("settings-add-account-light", 600);
+    set.invoke_acc_close();
+    ui.global::<Style>().invoke_set_theme(0);
+    set.set_query("caldav".into());
+    set.invoke_search("caldav".into());
+    set.invoke_open_page("".into());
+    snap("settings-accounts-search", 800);
+    set.set_query("".into());
+}
+
 fn main() {
     let out = std::env::args().nth(1).unwrap_or_else(|| "screens".into());
     std::fs::create_dir_all(&out).unwrap();
@@ -222,6 +283,22 @@ fn main() {
         if let Ok(l) = std::env::var("CHEIP_LANG") {
             cheip_shell::i18n::set(&l);
         }
+        {
+            // calendar accounts: one that works, one that does not
+            use cheip_shell::{caldav::RemoteCal, store::Account};
+            let mut s = st.borrow_mut();
+            for (label, user, server, error, cals) in [
+                ("Fastmail", "ada@fastmail.com", "https://caldav.fastmail.com/", "", &[("Personal", true), ("Team", false)][..]),
+                ("cloud.example.org", "ada", "https://cloud.example.org/", "Wrong username or password", &[("Home", true)][..]),
+            ] {
+                let last_sync = chrono::Local::now().timestamp();
+                let id = s.store.add_account(Account { kind: "caldav".into(), label: label.into(), user: user.into(), server: server.into(), error: error.into(), last_sync, cal: true, ..Default::default() });
+                let cals: Vec<RemoteCal> = cals.iter().map(|(n, w)| RemoteCal { href: format!("{server}{n}/"), name: n.to_string(), writable: *w, ..Default::default() }).collect();
+                let _ = s.store.set_account_cals(&id, &cals);
+            }
+            let cal = s.store.data.account_cals[0].id.clone();
+            s.store.queue(cheip_shell::store::Pending { cal, href: "https://caldav.fastmail.com/Personal/1.ics".into(), op: "put".into(), ..Default::default() });
+        }
         let t0 = std::time::Instant::now();
         open("settings");
         ctx.advance(16);
@@ -233,10 +310,13 @@ fn main() {
         ctx.advance(120);
         ctx.shot("settings-sliding");
         ctx.advance(600);
-        for p in std::env::var("CHEIP_PAGES").unwrap_or_else(|_| "network,wifi,devices,apps,apps_all,notifications,battery,storage,sound,display,nightlight,style,a11y,security,lockscreen,location,android,system,gestures,keyboard,datetime,update,reset,developer,about".into()).split(',') {
+        for p in std::env::var("CHEIP_PAGES").unwrap_or_else(|_| "network,wifi,devices,apps,apps_all,notifications,battery,storage,sound,display,nightlight,style,a11y,security,lockscreen,accounts,location,android,system,gestures,keyboard,datetime,update,reset,developer,about".into()).split(',') {
             set.invoke_open_page(p.into());
             ctx.advance(500);
             ctx.shot(&format!("settings-{p}"));
+            if p == "accounts" {
+                account_shots(&mut ctx, &ui);
+            }
         }
         return;
     }
