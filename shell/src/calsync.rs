@@ -395,8 +395,7 @@ pub fn settle(s: &mut Store, item: &Pending, seen: Seen, why: Why, again: bool) 
                 // "not that version" twice, and it is: say so, once
                 if why == Why::Changed && !again && !w.told {
                     w.told = true;
-                    let text = if is_delete(item) { "The server does not delete “%1” yet. It is tried again." } else { "The server does not take “%1” yet. It is kept on this phone and tried again." };
-                    toast = Some(trf(text, &[&item.title]));
+                    toast = Some(if is_delete(item) { trf("The server does not delete “%1” yet. It is tried again.", &[&item.title]) } else { trf("The server does not take “%1” yet. It is kept on this phone and tried again.", &[&item.title]) });
                 }
             }
             // a moved event's copy got there after all

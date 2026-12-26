@@ -544,7 +544,9 @@ pub fn delete_event(id: i64) {
     change(opened(id), Change::Delete, TRIES);
 }
 
-const GONE: &str = "This event is no longer there";
+fn gone_text() -> String {
+    tr("This event is no longer there")
+}
 
 /// What comes next for a change the user made in the sheet
 #[derive(Debug, PartialEq)]
@@ -562,7 +564,7 @@ enum Act {
 /// opened), be made on the event as it is now? Whatever stands in the way
 /// is said
 fn plan(s: &Store, was: Option<&Event>, ch: &Change) -> Act {
-    let gone = || Act::Say(GONE.into());
+    let gone = || Act::Say(gone_text());
     let Some(was) = was else { return gone() };
     match calsync::find(s, was, ch) {
         // a series by now, or a calendar the user may only read
@@ -582,7 +584,7 @@ fn after(done: Applied, tries: u32, busy: bool) -> Act {
         Applied::Done => Act::Done,
         Applied::Stale if busy => Act::Again(tries),
         Applied::Stale if tries > 1 => Act::Again(tries - 1),
-        Applied::Stale | Applied::Refused => Act::Say("This event could not be changed. Update your calendars and try again".into()),
+        Applied::Stale | Applied::Refused => Act::Say(tr("This event could not be changed. Update your calendars and try again")),
     }
 }
 
@@ -606,7 +608,7 @@ fn change(was: Option<Event>, ch: Change, tries: u32) {
     let Ok(s) = st.try_borrow() else {
         return match was {
             Some(was) => go_on(Applied::Stale, was, ch, tries),
-            None => tell(GONE.into()),
+            None => tell(gone_text()),
         };
     };
     let act = plan(&s.store, was.as_ref(), &ch);
@@ -656,7 +658,7 @@ fn finish(was: Event, e: Event, wait: calsync::Waiting, ch: Change, ready: calsy
     if done == Applied::Done {
         show();
         if ch == Change::Delete {
-            toast("Event deleted");
+            toast(&tr("Event deleted"));
         }
         if sends {
             changed(&st);

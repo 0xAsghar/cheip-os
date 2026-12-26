@@ -830,7 +830,7 @@ fn build(ui: &AppWindow, st: &State, page: &str) -> (String, Vec<SRow>) {
             }
             v.push(h("Account"));
             v.push(act(&format!("{}{id}", crate::ctl_accounts::PASS), "Change password", "", i.get_password()));
-            v.push(danger(&format!("{}{id}", crate::ctl_accounts::REMOVE), "Remove account", "Its events leave this phone"));
+            v.push(danger(&format!("{}{id}", crate::ctl_accounts::REMOVE), &tr("Remove account"), &tr("Its events leave this phone")));
             (a.label.clone(), v)
         }
         "location" => ("Location".into(), vec![
@@ -948,7 +948,7 @@ fn build(ui: &AppWindow, st: &State, page: &str) -> (String, Vec<SRow>) {
         "reset" => ("Reset options".into(), vec![
             act("act:resetnet", "Reset Wi-Fi, mobile & Bluetooth", "Forget saved networks and paired devices", i.get_wifi_off()),
             act("act:resetprefs", "Reset app preferences", "Settings go back to their defaults, some after a restart. The screen lock stays", i.get_tune()),
-            danger("act:erase", "Erase all data", if ERASE_ARMED.with(|e| e.get()) { "Tap again to erase notes, messages, calls, contacts, alarms, events and calendar accounts" } else { "Notes, messages, contacts, alarms, events, calendar accounts" }),
+            danger("act:erase", "Erase all data", &tr(if ERASE_ARMED.with(|e| e.get()) { "Tap again to erase notes, messages, calls, contacts, alarms, events and calendar accounts" } else { "Notes, messages, contacts, alarms, events, calendar accounts" })),
         ]),
         "developer" => ("Developer options".into(), vec![
             sw("p:fps", "Show frame rate", "Frames per second and renderer, in a corner", pb(st, "fps", false)),
