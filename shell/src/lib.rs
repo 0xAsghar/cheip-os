@@ -16,6 +16,7 @@ pub mod ctl_camera;
 pub mod calendar;
 pub mod ics;
 pub mod dav;
+pub mod caldav;
 pub mod controller;
 pub mod ctl_cal;
 pub mod ctl_comm;
