@@ -68,7 +68,9 @@ pub struct SyncOut {
     /// sync then covers the same changes again
     pub ctag: String,
     pub sync_token: String,
-    /// nothing to fetch, index or remove
+    /// The server named no change at all. Not the same as nothing to fetch:
+    /// the phone's file can be ahead of the list on the screen, when the
+    /// shell stopped between the two
     pub unchanged: bool,
     /// False when the server left out a resource it was asked for, or its
     /// list of the window was cut short or in doubt. Only a complete
@@ -309,7 +311,7 @@ impl<'a> Sync<'a> {
         }
         // when the parts never end, the last token is a good place to go
         // on from at the next sync
-        let mut out = SyncOut { ctag: self.s.ctag.to_string(), ..Default::default() };
+        let mut out = SyncOut { ctag: self.s.ctag.to_string(), unchanged: seen.is_empty(), ..Default::default() };
         let (mut want, mut gone) = (Wanted::new(), Wanted::new());
         for (key, (href, etag)) in seen {
             match etag {
@@ -414,7 +416,7 @@ impl<'a> Sync<'a> {
         }
         let now = self.state()?;
         if !s.ctag.is_empty() && now.ctag == s.ctag {
-            return Ok(SyncOut { ctag: now.ctag, sync_token: now.sync_token, complete: true, ..Default::default() });
+            return Ok(SyncOut { ctag: now.ctag, sync_token: now.sync_token, unchanged: true, complete: true, ..Default::default() });
         }
         self.window(now, "")
     }
@@ -450,9 +452,7 @@ pub fn read(http: &dyn Http, cal: &str, href: &str) -> Result<Option<(String, St
 /// for; without one (first sync, a token the server forgot, a server with
 /// no tokens) and once a day, the events of the window
 pub fn sync(http: &dyn Http, s: &SyncIn) -> Result<SyncOut, DavError> {
-    let mut out = Sync::new(http, s).run()?;
-    out.unchanged = out.fetched.is_empty() && out.index.is_empty() && out.removed.is_empty();
-    Ok(out)
+    Sync::new(http, s).run()
 }
 
 #[cfg(test)]
@@ -1043,7 +1043,7 @@ mod tests {
             _ => multi(""),
         });
         let o = sync(&f, &SyncIn { daily: true, ..input("c1", "t1", &k) }).unwrap();
-        assert!(!o.complete && o.unchanged);
+        assert!(!o.complete && !o.unchanged);
         assert_eq!(o.sync_token, "t1");
     }
 

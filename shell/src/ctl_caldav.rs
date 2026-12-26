@@ -31,7 +31,7 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 /// locked or the permission missing. `catch_up` looks at once when that is
 /// over. True at first: a change may wait from before the shell started
 static LATER: AtomicBool = AtomicBool::new(true);
-static TURNS: Mutex<Turns> = Mutex::new(Turns { now: BTreeSet::new(), again: BTreeMap::new(), held: BTreeSet::new(), cut: BTreeSet::new(), brakes: BTreeMap::new() });
+static TURNS: Mutex<Turns> = Mutex::new(Turns { now: BTreeSet::new(), again: BTreeMap::new(), held: BTreeSet::new(), cut: BTreeSet::new(), brakes: BTreeMap::new(), renewed: BTreeSet::new() });
 
 /// Which accounts sync now, and which come after
 #[derive(Default)]
@@ -46,6 +46,8 @@ struct Turns {
     cut: BTreeSet<String>,
     /// not by themselves before this
     brakes: BTreeMap<String, Brake>,
+    /// got a new password while the sync that runs still has the old one
+    renewed: BTreeSet<String>,
 }
 
 /// Holds back an account's next automatic sync after one that did not go
@@ -75,8 +77,16 @@ enum By {
     Itself,
 }
 
-/// Seconds since the shell started: a clock that is set changes nothing
+/// Seconds that only go forward: a clock that is set changes nothing. The
+/// time the phone sleeps counts too
 fn clock() -> u64 {
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    {
+        let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut ts) } == 0 {
+            return ts.tv_sec as u64;
+        }
+    }
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     START.get_or_init(std::time::Instant::now).elapsed().as_secs()
 }
@@ -100,6 +110,11 @@ impl Turns {
     /// How a sync of `id` ended. `asked`: seconds the server wants to be
     /// left alone, 0 when it did not say
     fn ended(&mut self, id: &str, how: Pause, asked: u64, now: u64) {
+        // that was the old password: the next one has the new one
+        if self.renewed.remove(id) && how == Pause::Password {
+            self.brakes.remove(id);
+            return;
+        }
         let fails = self.brakes.get(id).map_or(0, |b| b.fails);
         let (fails, wait) = match how {
             Pause::None => {
@@ -112,6 +127,13 @@ impl Turns {
         };
         self.brakes.insert(id.into(), Brake { why: how, fails, until: now + wait });
     }
+    /// It has a new password: what went wrong with the old one is over
+    fn new_pass(&mut self, id: &str) {
+        self.brakes.remove(id);
+        if self.now.contains(id) {
+            self.renewed.insert(id.into());
+        }
+    }
     /// May it sync now?
     fn may(&self, id: &str, by: By, now: u64) -> bool {
         let Some(b) = self.brakes.get(id).filter(|_| by != By::User) else { return true };
@@ -121,6 +143,13 @@ impl Turns {
             Pause::Failed => now >= b.until,
             Pause::Password => false,
         }
+    }
+    /// Those of `ids` that may sync now. The others come by themselves when
+    /// their wait is over
+    fn let_go(&mut self, ids: Vec<String>, by: By, now: u64) -> Vec<String> {
+        let (go, wait): (Vec<_>, Vec<_>) = ids.into_iter().partition(|id| self.may(id, by, now));
+        self.cut.extend(wait);
+        go
     }
     /// The accounts whose turn it is with nobody asking: a sync that was
     /// cut, a change that waits, or none for long
@@ -139,7 +168,13 @@ impl Turns {
         let mut again = std::mem::take(&mut self.again);
         // a change made while one ran: that one took it, or says when next
         let by = |loud: bool| if loud { By::User } else { By::Change };
-        again.retain(|id, loud| self.may(id, by(*loud), now));
+        again.retain(|id, loud| {
+            let may = self.may(id, by(*loud), now);
+            if !may {
+                self.cut.insert(id.clone());
+            }
+            may
+        });
         let ids = self.ready(again.keys().cloned().collect(), accounts);
         let loud = ids.iter().any(|id| again.remove(id) == Some(true));
         (ids, loud)
@@ -185,7 +220,7 @@ pub fn louder(account: &str) {
 
 /// The account has a new password: what went wrong with the old one is over
 pub fn new_pass(account: &str) {
-    turns().brakes.remove(account);
+    turns().new_pass(account);
 }
 
 /// No sync of this account until `release`
@@ -194,6 +229,8 @@ pub fn hold(account: &str) {
     t.held.insert(account.into());
     // after "Erase all data" the ids start again
     t.brakes.remove(account);
+    t.renewed.remove(account);
+    t.cut.remove(account);
 }
 
 /// ...and its first one. Call it with the state free
@@ -372,16 +409,18 @@ fn called(a: &Account) -> &str {
 }
 
 /// The accounts used for the Calendar whose last good sync is `older`
-/// seconds ago (0: all), and those with a change to send
+/// seconds ago (0: all), and those with a change to send. One in the future
+/// was written while the clock was wrong
 fn due(d: &Data, older: i64, now: i64) -> Vec<String> {
     let wait = unsent(d);
-    d.accounts.iter().filter(|a| a.cal && (older == 0 || now - a.last_sync >= older || wait.contains(&a.id))).map(|a| a.id.clone()).collect()
+    d.accounts.iter().filter(|a| a.cal && (older == 0 || now - a.last_sync >= older || a.last_sync > now || wait.contains(&a.id))).map(|a| a.id.clone()).collect()
 }
 
 /// The accounts that did not get what they wait for: a change to send, or
-/// their first sync
+/// their first sync. The delete that is half a move is not one: it waits for
+/// the copy, and its account's turn comes with that
 fn unsent(d: &Data) -> Vec<String> {
-    let has = |id: &str| d.account_cals.iter().any(|c| c.account == id && d.pending.iter().any(|p| p.cal == c.id));
+    let has = |id: &str| d.account_cals.iter().any(|c| c.account == id && d.pending.iter().any(|p| p.cal == c.id && p.moved.is_none()));
     d.accounts.iter().filter(|a| a.cal && (a.last_sync == 0 || has(&a.id))).map(|a| a.id.clone()).collect()
 }
 
@@ -421,7 +460,8 @@ pub fn catch_up(ui: &crate::AppWindow, st: &Shared) {
     let ids = {
         let mut t = turns();
         let ids = t.look(&s.store.data, Local::now().timestamp(), clock());
-        t.cut.clear();
+        // those that still have to wait stay
+        t.cut.retain(|id| !ids.contains(id) && s.store.data.accounts.iter().any(|a| a.id == *id));
         ids
     };
     drop(s);
@@ -453,10 +493,7 @@ fn put_off(ids: impl IntoIterator<Item = String>) {
 /// already, once more after it
 fn start(st: &Shared, mut ids: Vec<String>, by: By, must: bool) {
     let loud = by == By::User;
-    {
-        let (t, now) = (turns(), clock());
-        ids.retain(|id| t.may(id, by, now));
-    }
+    ids = turns().let_go(ids, by, clock());
     if ids.is_empty() {
         return;
     }
@@ -583,7 +620,11 @@ struct End;
 impl Drop for End {
     fn drop(&mut self) {
         // before the next one can start and write its own
-        turns().now.clear();
+        {
+            let mut t = turns();
+            t.now.clear();
+            t.renewed.clear();
+        }
         BUSY.store(false, Ordering::SeqCst);
         let _ = slint::invoke_from_event_loop(|| {
             if let Some(ui) = controller::ui_handle() {
@@ -1086,6 +1127,14 @@ mod tests {
         assert_eq!(due(&s.data, 300, 1100), ["a2"], "a change does not wait for the others to get old");
         assert_eq!(due(&s.data, 300, 1300), ["a1", "a2", "a3"]);
         assert_eq!(due(&s.data, 0, 1100), ["a1", "a2", "a3"]);
+        // the old half of a move waits for the new one, not for a sync
+        s.data.pending[0].moved = Some(Box::new(crate::store::Move { cal: "a3/c3".into(), href: "https://a3.example.test/c/1.ics".into(), event: with_event().1, change: None }));
+        assert!(unsent(&s.data).is_empty() && due(&s.data, 300, 1100).is_empty());
+        s.data.pending[0].moved = None;
+        // synced while the clock was ahead
+        s.data.accounts[0].last_sync = 9000;
+        assert_eq!(due(&s.data, 300, 1100), ["a1", "a2"]);
+        s.data.accounts[0].last_sync = 1000;
         // added while the screen was off: never synced
         s.data.accounts[2].last_sync = 0;
         assert_eq!(unsent(&s.data), ["a2", "a3"]);
@@ -1124,6 +1173,19 @@ mod tests {
         // nothing failed, but it waits: a new change does not
         t.ended("a2", Pause::Short, 0, now);
         assert!(!t.may("a2", By::Itself, now + 299) && t.may("a2", By::Change, now) && t.may("a2", By::Itself, now + 300));
+        // a new password while the old one was still in use
+        t.now.insert("a3".into());
+        t.new_pass("a3");
+        t.ended("a3", Pause::Password, 0, now);
+        assert!(t.may("a3", By::Change, now) && t.may("a3", By::Itself, now), "the next one goes");
+        t.ended("a3", Pause::Password, 0, now);
+        assert!(!t.may("a3", By::Itself, now), "the new one is wrong too");
+        t.new_pass("a3");
+        t.now.remove("a3");
+        assert!(t.may("a3", By::Itself, now));
+        // what may not go now is not forgotten
+        assert_eq!(t.let_go(ids(&["a2", "a3"]), By::Itself, now), ["a3"]);
+        assert!(t.cut.contains("a2") && !t.cut.contains("a3"));
         // nor do they get past it as the next ones after another sync
         t.ask(ids(&["a1", "a2"]), false);
         assert_eq!(t.next(&accounts(&["a1", "a2"]), now), (ids(&["a2"]), false));

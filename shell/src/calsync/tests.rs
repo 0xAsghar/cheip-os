@@ -1912,6 +1912,57 @@ fn nothing_new_is_no_work() {
 }
 
 #[test]
+fn a_file_ahead_of_the_list_is_shown() {
+    // the shell stopped after the file was written, before the store was
+    let (p, h) = synced();
+    p.sync(&h);
+    let (events, cal) = (p.store.borrow().data.events.clone(), p.cal());
+    h.set("b", &text("b", "B", OLD));
+    p.sync(&h);
+    {
+        let mut s = p.store.borrow_mut();
+        (s.data.events, s.data.account_cals[0]) = (events, cal);
+    }
+    assert_eq!(p.titles(), ["A"]);
+    p.sync(&h);
+    assert_eq!(p.titles(), ["A", "B"]);
+}
+
+#[test]
+fn an_event_that_comes_back_is_the_servers() {
+    let (p, h) = two_calendars();
+    let sync = || run_account(&h, &p, "a1", "Europe/Rome", today(), 9000);
+    sync();
+    move_to(&p, "A", HOME_CAL);
+    // the file takes this, the list does not: its delete waits
+    h.set("a", &text("a", "Theirs", LATER));
+    h.fail("put", Fault::Status(500));
+    sync();
+    assert_eq!(p.titles(), ["A"]);
+    h.fail("put", Fault::Status(403));
+    assert_eq!(sync().toasts.len(), 1);
+    assert_eq!((p.titles(), p.event("Theirs").cal.as_str()), (vec!["Theirs".to_string()], CAL));
+}
+
+#[test]
+fn removed_with_the_last_answer() {
+    struct Goes<'a>(&'a dyn Http, &'a Phone);
+    impl Http for Goes<'_> {
+        fn send(&self, method: &str, url: &str, headers: &[(&str, &str)], body: &str) -> Result<Resp, String> {
+            let r = self.0.send(method, url, headers, body);
+            self.1.gone.set(self.1.gone.get() || body.contains("multiget"));
+            r
+        }
+    }
+    // the first sync: no token yet that an erase would have changed
+    let (p, h) = (Phone::new(), Server::default());
+    h.set("a", &text("a", "A", OLD));
+    run_account(&Goes(&h, &p), &p, "a1", ZONE, today(), 9000);
+    assert!(p.gone.get());
+    assert_eq!((p.titles(), p.files.borrow().len()), (vec![], 0));
+}
+
+#[test]
 fn removed_while_a_calendar_is_read() {
     /// the Calendar goes with the first REPORT
     struct Goes<'a>(&'a dyn Http, &'a Phone);

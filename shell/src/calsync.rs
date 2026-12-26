@@ -983,10 +983,12 @@ impl<D: Desk> Run<'_, D> {
             out = caldav::sync(&http, &ask);
         }
         let daily = ask.daily;
+        // nothing was kept of it: it comes with the next one
+        if !self.desk.allowed() {
+            return Err(End::Quiet);
+        }
         let out = match out {
             Ok(o) => o,
-            // nothing was kept of it: it comes with the next one
-            Err(_) if !self.desk.allowed() => return Err(End::Quiet),
             Err(e) => return Ok(Err(Fail::Server(e))),
         };
         // nothing new, for the same day and zone: what the phone shows is
@@ -1019,6 +1021,11 @@ impl<D: Desk> Run<'_, D> {
         }
         let events = expand(&items, (from, to), self.today);
         drop(items);
+        // that can take a while: the Calendar went, its data stays away
+        if !self.desk.allowed() {
+            self.desk.forget(&[id.to_string()]);
+            return Err(End::Quiet);
+        }
         let zone = self.zone.to_string();
         let kept = self.with(move |s| {
             if !same_state(s, &cal) {

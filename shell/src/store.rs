@@ -152,7 +152,8 @@ pub struct AccountCal {
     /// lacks it too. 0: it is there
     #[serde(skip_serializing_if = "there")]
     pub missing_since: i64,
-    /// The phone's zone when its events were last worked out
+    /// The phone's zone when its events were last worked out. Empty: they
+    /// must be worked out again from its file
     pub zone: String,
 }
 
@@ -1060,6 +1061,11 @@ impl Store {
         let at = self.data.pending.iter().position(|p| p.seq == seq)?;
         let held = self.data.pending.remove(at);
         let m = *held.moved?;
+        // the server's copy may be another by now: the calendar's file has
+        // it, the list left it out while its delete waited
+        if let Some(c) = self.data.account_cals.iter_mut().find(|c| c.id == held.cal) {
+            c.zone.clear();
+        }
         let put = self.data.pending.iter().find(|p| p.cal == cal && p.href == href && p.op == "put").cloned();
         let copy = self.data.events.iter().find(|e| e.cal == cal && e.href == href).cloned();
         self.data.pending.retain(|p| !(p.cal == cal && p.href == href));
