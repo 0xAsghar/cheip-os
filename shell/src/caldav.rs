@@ -306,10 +306,12 @@ impl<'a> Sync<'a> {
         // when the parts never end, the last token is a good place to go
         // on from at the next sync
         let mut out = SyncOut { ctag: self.s.ctag.to_string(), ..Default::default() };
-        let mut want = Wanted::new();
+        let (mut want, mut gone) = (Wanted::new(), Wanted::new());
         for (key, (href, etag)) in seen {
             match etag {
-                None => out.removed.push(href),
+                None => {
+                    gone.insert(key, (href, String::new()));
+                }
                 Some(etag) if !self.have(&key, &etag) => {
                     want.insert(key, (href, etag));
                 }
@@ -317,6 +319,14 @@ impl<'a> Sync<'a> {
             }
         }
         out.complete = self.fetch(&want, &mut out)?;
+        // Nextcloud also says "deleted" of one that was put back under the
+        // same address since: asked for once more by name. With no answer,
+        // what the report said is true
+        self.fetch(&gone, &mut out)?;
+        let there: HashSet<&String> = out.fetched.iter().map(|x| &x.0).chain(out.index.iter().map(|x| &x.0)).collect();
+        out.removed = gone.into_values().map(|x| x.0).filter(|h| !there.contains(h)).chain(std::mem::take(&mut out.removed)).collect();
+        out.removed.sort();
+        out.removed.dedup();
         out.sync_token = if out.complete { token } else { self.s.sync_token.to_string() };
         Ok(Some(out))
     }
@@ -353,10 +363,23 @@ impl<'a> Sync<'a> {
         } else if whole {
             out.removed.extend(gone.iter().map(|(_, k)| k.href.clone()));
         }
-        whole &= self.fetch(&want, &mut out)?;
+        let mut all = self.fetch(&want, &mut out)?;
         if doubt && !out.fetched.is_empty() {
             whole = false;
+        } else if doubt && !all {
+            // Nextcloud leaves the missing ones out of its answer: one of
+            // each group is asked for by its own address
+            let told: HashSet<&String> = out.removed.iter().chain(out.index.iter().map(|x| &x.0)).collect();
+            let left: Vec<String> = gone.iter().map(|(_, k)| &k.href).filter(|h| !told.contains(h)).cloned().collect();
+            all = true;
+            for href in left.iter().step_by(GROUP) {
+                all = all && missing(self.http, href)?;
+            }
+            if all {
+                out.removed.extend(left);
+            }
         }
+        whole &= all;
         out.complete = whole;
         if whole {
             out.sync_token = now.sync_token;
@@ -387,6 +410,15 @@ impl<'a> Sync<'a> {
     }
 }
 
+/// Does the server say that there is nothing at this address?
+fn missing(http: &dyn Http, url: &str) -> Result<bool, DavError> {
+    match request(http, "GET", url, None, "", &[]) {
+        Err(DavError::NotFound | DavError::Status(410)) => Ok(true),
+        Ok(_) | Err(DavError::TooBig) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// One resource as the server has it now: (etag, raw). None: it is not
 /// there. An answer that says neither is an error; so is a calendar that
 /// is itself gone (`NotFound`)
@@ -397,7 +429,8 @@ pub fn read(http: &dyn Http, cal: &str, href: &str) -> Result<Option<(String, St
     if let Some(e) = m.entries.iter().find(|e| e.status == 200 && !e.data.trim().is_empty()) {
         return Ok(Some((e.etag.clone(), e.data.clone())));
     }
-    if m.entries.iter().any(|e| matches!(e.own_status, 404 | 410)) {
+    // Nextcloud leaves a missing one out of the answer
+    if m.entries.iter().any(|e| matches!(e.own_status, 404 | 410)) || (m.entries.is_empty() && missing(http, &url)?) {
         return Ok(None);
     }
     Err(DavError::Net("no answer for the resource".into()))
@@ -416,7 +449,7 @@ pub fn sync(http: &dyn Http, s: &SyncIn) -> Result<SyncOut, DavError> {
 mod tests {
     use super::*;
     use crate::dav::Resp;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
 
     const CAL: &str = "https://cloud.example.test/remote.php/dav/calendars/test/personal/";
     const DIR: &str = "/remote.php/dav/calendars/test/personal/";
@@ -466,7 +499,9 @@ mod tests {
             let depth = headers.iter().find(|(k, _)| *k == "Depth").map(|(_, v)| v.to_string()).unwrap_or_default();
             let c = Call { method: method.into(), url: url.into(), depth, body: body.into() };
             // no server would read it otherwise
-            roxmltree::Document::parse(body).unwrap_or_else(|e| panic!("{e}: {body}"));
+            if method != "GET" {
+                roxmltree::Document::parse(body).unwrap_or_else(|e| panic!("{e}: {body}"));
+            }
             self.calls.borrow_mut().push(c.clone());
             let (status, body) = (self.answer)(&c)?;
             let too_big = body == TOO_BIG;
@@ -477,6 +512,7 @@ mod tests {
     fn kind(c: &Call) -> &'static str {
         match c.method.as_str() {
             "PROPFIND" => "props",
+            "GET" => "file",
             "REPORT" if c.body.contains("sync-collection") => "delta",
             "REPORT" if c.body.contains("calendar-multiget") => "multiget",
             "REPORT" if c.body.contains("calendar-query") => "query",
@@ -512,6 +548,11 @@ mod tests {
     /// Every href asked for, on a day inside the window
     fn all_data(c: &Call) -> Answer {
         multi(&asked(c).iter().map(|h| data(h, "new", "20261215")).collect::<String>())
+    }
+
+    /// ...but b.ics, which is not there
+    fn data_but_b(c: &Call) -> Answer {
+        multi(&asked(c).iter().map(|h| if h.ends_with("/b.ics") { bare(h, 404) } else { data(h, "new", "20261215") }).collect::<String>())
     }
 
     fn url(name: &str) -> String {
@@ -699,7 +740,7 @@ mod tests {
             k => panic!("{k}"),
         });
         let o = sync(&f, &input("", "http://sabre.io/ns/sync/4?a&b", &k)).unwrap();
-        assert_eq!(f.kinds(), ["delta", "multiget"]);
+        assert_eq!(f.kinds(), ["delta", "multiget", "multiget"], "what was deleted is asked for once more");
         assert!(f.body(0).contains("<d:sync-token>http://sabre.io/ns/sync/4?a&amp;b</d:sync-token>"));
         assert_eq!(asked(&f.calls.borrow()[1]), [format!("{DIR}nc-1.ics")]);
         assert_eq!(hrefs(&o), [url("nc-1.ics")]);
@@ -766,11 +807,11 @@ mod tests {
             "delta" if c.body.contains(">t1<") => multi(&(tag(&format!("{DIR}a.ics"), "1") + &tag(&format!("{DIR}b.ics"), "1") + &bare(DIR, 507) + &token("t2"))),
             // b.ics is deleted in the second part
             "delta" if c.body.contains(">t2<") => multi(&(tag(&format!("{DIR}c.ics"), "1") + &bare(&format!("{DIR}b.ics"), 404) + &token("t3"))),
-            "multiget" => all_data(c),
+            "multiget" => data_but_b(c),
             k => panic!("{k}"),
         });
         let o = sync(&f, &input("", "t1", &k)).unwrap();
-        assert_eq!(f.kinds(), ["delta", "delta", "multiget"]);
+        assert_eq!(f.kinds(), ["delta", "delta", "multiget", "multiget"]);
         assert_eq!(hrefs(&o), [url("a.ics"), url("c.ics")]);
         assert_eq!(o.removed, [url("b.ics")]);
         assert_eq!(o.sync_token, "t3");
@@ -833,6 +874,66 @@ mod tests {
         let o = sync(&f, &input("c1", "", &k)).unwrap();
         assert!(o.removed.is_empty() && !o.complete);
         assert_eq!((o.sync_token.as_str(), o.ctag.as_str()), ("", ""));
+    }
+
+    #[test]
+    fn a_missing_one_is_left_out_of_nextclouds_answer() {
+        // one: it is asked for by its own address, and only a 404 is a no
+        let one = |status| Fake::new(move |c| Ok(if kind(c) == "file" { (status, String::new()) } else { (207, fixture("nextcloud-multiget-missing.xml")) }));
+        let f = one(404);
+        assert_eq!(read(&f, CAL, &url("a.ics")), Ok(None));
+        assert_eq!(f.urls(), [CAL.to_string(), url("a.ics")]);
+        assert!(matches!(read(&one(200), CAL, &url("a.ics")), Err(DavError::Net(_))));
+        assert_eq!(read(&one(503), CAL, &url("a.ics")), Err(DavError::Status(503)));
+
+        // the whole window: one of each group is asked for
+        let k: Vec<Known> = (0..60).map(|i| known(&format!("{i:02}.ics"), "1", true)).collect();
+        let all = |status| {
+            Fake::new(move |c| match kind(c) {
+                "props" => props("t2", "c2"),
+                "query" => multi(""),
+                "file" => Ok((status, String::new())),
+                _ => Ok((207, fixture("nextcloud-multiget-missing.xml"))),
+            })
+        };
+        let f = all(404);
+        let o = sync(&f, &input("c1", "", &k)).unwrap();
+        assert_eq!(f.kinds(), ["props", "query", "multiget", "multiget", "file", "file"]);
+        assert_eq!((o.removed.len(), o.complete, o.sync_token.as_str()), (60, true, "t2"));
+        // it is there: the list was wrong
+        let o = sync(&all(200), &input("c1", "", &k)).unwrap();
+        assert_eq!((o.removed.len(), o.complete, o.sync_token.as_str()), (0, false, ""));
+    }
+
+    #[test]
+    fn deleted_and_put_back_on_nextcloud() {
+        // deleted and put back under the same address since the last sync:
+        // the report says 404 for it, but it is there
+        let k = [known("u.ics", "1", true)];
+        let there = Cell::new(true);
+        let f = Fake::new(|c| match kind(c) {
+            "delta" => Ok((207, fixture("nextcloud-sync-delta-back.xml"))),
+            _ if there.get() => multi(&data(&format!("{DIR}u.ics"), "2", "20261215")),
+            _ => Ok((207, fixture("nextcloud-multiget-missing.xml"))),
+        });
+        let o = sync(&f, &input("", "t1", &k)).unwrap();
+        assert_eq!((hrefs(&o), &o.removed), (vec![url("u.ics").as_str()], &vec![url("u-deleted.ics")]));
+        assert!(o.complete && o.sync_token.ends_with("/9"));
+        // gone for good: left out of the second answer as well
+        there.set(false);
+        let o = sync(&f, &input("", "t1", &k)).unwrap();
+        assert_eq!((o.fetched.len(), o.removed.len(), o.complete), (0, 2, true));
+        assert_eq!(f.kinds(), ["delta", "multiget"].repeat(2));
+    }
+
+    #[test]
+    fn delta_from_radicale() {
+        const RAD: &str = "https://rad.example.test/test/personal/";
+        let k = ["a.ics", "b.ics"].map(|n| Known { href: format!("{RAD}{n}"), etag: "1".into(), has_raw: true });
+        let f = Fake::new(|c| if kind(c) == "delta" { Ok((207, fixture("radicale-sync-delta.xml"))) } else { data_but_b(c) });
+        let o = sync(&f, &SyncIn { cal: RAD, ..input("", "t1", &k) }).unwrap();
+        assert_eq!((hrefs(&o), &o.removed), (vec![k[0].href.as_str()], &vec![k[1].href.clone()]));
+        assert!(o.complete && o.sync_token.ends_with("127a"));
     }
 
     #[test]
@@ -941,7 +1042,7 @@ mod tests {
         let no_etag = |h: &str| format!("<d:response><d:href>{h}</d:href><d:propstat><d:prop><d:getetag/></d:prop><d:status>HTTP/1.1 404 Not Found</d:status></d:propstat></d:response>");
         let k = [known("a.ics", "1", true), known("b.ics", "1", true)];
         let delta = multi(&(no_etag(&format!("{DIR}a.ics")) + &bare(&format!("{DIR}b.ics"), 404) + &token("t2")));
-        let f = Fake::new(|c| if kind(c) == "delta" { delta.clone() } else { all_data(c) });
+        let f = Fake::new(|c| if kind(c) == "delta" { delta.clone() } else { data_but_b(c) });
         let o = sync(&f, &input("", "t1", &k)).unwrap();
         assert_eq!(hrefs(&o), [url("a.ics")]);
         assert_eq!(o.removed, [url("b.ics")]);

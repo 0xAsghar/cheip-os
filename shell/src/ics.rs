@@ -287,6 +287,10 @@ struct Rule {
     byday: Vec<(i32, Weekday)>,
     bymonthday: Vec<i32>,
     bymonth: Vec<u32>,
+    /// which of the days of a period (a month, mostly): 1 the first, -1 the last
+    bysetpos: Vec<i32>,
+    /// the day a week starts on
+    wkst: Weekday,
 }
 
 fn weekday(s: &str) -> Option<Weekday> {
@@ -303,7 +307,7 @@ fn weekday(s: &str) -> Option<Weekday> {
 }
 
 fn rule(v: &str, tzid: &Prop) -> Option<Rule> {
-    let mut r = Rule { freq: Freq::Daily, interval: 1, count: None, until: None, byday: vec![], bymonthday: vec![], bymonth: vec![] };
+    let mut r = Rule { freq: Freq::Daily, interval: 1, count: None, until: None, byday: vec![], bymonthday: vec![], bymonth: vec![], bysetpos: vec![], wkst: Weekday::Mon };
     let mut freq = None;
     for part in v.split(';') {
         let Some((k, val)) = part.split_once('=') else { continue };
@@ -333,6 +337,8 @@ fn rule(v: &str, tzid: &Prop) -> Option<Rule> {
                     .collect()
             }
             "BYMONTHDAY" => r.bymonthday = val.split(',').filter_map(|x| x.trim().parse().ok()).collect(),
+            "BYSETPOS" => r.bysetpos = val.split(',').filter_map(|x| x.trim().parse().ok()).collect(),
+            "WKST" => r.wkst = weekday(&val).unwrap_or(Weekday::Mon),
             "BYMONTH" => r.bymonth = val.split(',').filter_map(|x| x.trim().parse().ok()).collect(),
             _ => {}
         }
@@ -347,20 +353,41 @@ fn days_in_month(d: NaiveDate) -> u32 {
 
 impl Rule {
     fn day_ok(&self, d: NaiveDate, start: NaiveDate) -> bool {
-        if !self.byday.is_empty() {
-            let nth = ((d.day() - 1) / 7 + 1) as i32;
-            let from_end = -(((days_in_month(d) - d.day()) / 7 + 1) as i32);
-            self.byday.iter().any(|&(n, w)| w == d.weekday() && (n == 0 || n == nth || n == from_end))
-        } else if !self.bymonthday.is_empty() {
-            let dim = days_in_month(d) as i32;
-            self.bymonthday.iter().any(|&v| (v > 0 && d.day() as i32 == v) || (v < 0 && d.day() as i32 == dim + 1 + v))
-        } else {
-            d.day() == start.day()
+        if self.byday.is_empty() && self.bymonthday.is_empty() {
+            return d.day() == start.day();
         }
+        let dim = days_in_month(d) as i32;
+        let nth = ((d.day() - 1) / 7 + 1) as i32;
+        let from_end = -((dim - d.day() as i32) / 7 + 1);
+        // with both, the day has to be both (a Friday the 13th)
+        (self.byday.is_empty() || self.byday.iter().any(|&(n, w)| w == d.weekday() && (n == 0 || n == nth || n == from_end)))
+            && (self.bymonthday.is_empty() || self.bymonthday.iter().any(|&v| (v > 0 && d.day() as i32 == v) || (v < 0 && d.day() as i32 == dim + 1 + v)))
     }
 
-    /// Does the rule fall on day `d` (start: the first day)?
+    /// The first day of the week of `d`
+    fn week(&self, d: NaiveDate) -> NaiveDate {
+        d - Duration::days(d.weekday().days_since(self.wkst) as i64)
+    }
+
+    /// Does the rule fall on day `d` (s: the first day)?
     fn hits(&self, d: NaiveDate, s: NaiveDate) -> bool {
+        if !self.day_hits(d, s) || self.bysetpos.is_empty() {
+            return self.day_hits(d, s);
+        }
+        let date = |y, m, day| NaiveDate::from_ymd_opt(y, m, day).unwrap_or(d);
+        let (first, last) = match self.freq {
+            Freq::Daily => (d, d),
+            Freq::Weekly => (self.week(d), self.week(d) + Duration::days(6)),
+            Freq::Monthly => (date(d.year(), d.month(), 1), date(d.year(), d.month(), days_in_month(d))),
+            Freq::Yearly => (date(d.year(), 1, 1), date(d.year(), 12, 31)),
+        };
+        let count = |a: NaiveDate, b: NaiveDate| a.iter_days().take_while(|x| *x <= b).filter(|x| self.day_hits(*x, s)).count() as i32;
+        let (from_start, from_end) = (count(first, d), -count(d, last));
+        self.bysetpos.iter().any(|&p| p == from_start || p == from_end)
+    }
+
+    /// `hits`, before BYSETPOS picks some of the days
+    fn day_hits(&self, d: NaiveDate, s: NaiveDate) -> bool {
         if !self.bymonth.is_empty() && !self.bymonth.contains(&d.month()) {
             return false;
         }
@@ -372,8 +399,7 @@ impl Rule {
                     && (self.bymonthday.is_empty() || self.day_ok(d, s))
             }
             Freq::Weekly => {
-                let monday = |x: NaiveDate| x - Duration::days(x.weekday().num_days_from_monday() as i64);
-                let weeks = (monday(d) - monday(s)).num_days() / 7;
+                let weeks = (self.week(d) - self.week(s)).num_days() / 7;
                 weeks % self.interval == 0 && if self.byday.is_empty() { d.weekday() == s.weekday() } else { self.byday.iter().any(|&(_, w)| w == d.weekday()) }
             }
             Freq::Monthly => months % self.interval == 0 && self.day_ok(d, s),
@@ -397,7 +423,8 @@ struct Raw {
     duration: Option<i64>,
     rrule: Option<Rule>,
     has_rrule: bool,
-    has_rdate: bool,
+    /// days added to the series, or to a single event
+    rdates: Vec<When>,
     exdates: Vec<When>,
     recurrence_id: Option<When>,
     cancelled: bool,
@@ -456,7 +483,7 @@ fn read(text: &str) -> (String, Vec<Raw>) {
                 e.has_rrule = true;
                 e.rrule = rule(&p.value, &p);
             }
-            "RDATE" => e.has_rdate = true,
+            "RDATE" => e.rdates.extend(p.value.split(',').filter_map(|v| when(v.split('/').next()?, &p))),
             "EXDATE" => e.exdates.extend(p.value.split(',').filter_map(|v| when(v, &p))),
             "RECURRENCE-ID" => e.recurrence_id = when(&p.value, &p),
             "STATUS" => e.cancelled = p.value.trim().eq_ignore_ascii_case("CANCELLED"),
@@ -525,14 +552,18 @@ pub(crate) fn parse_with(text: &str, from: NaiveDate, to: NaiveDate, conv: ToLoc
             continue;
         }
         let Some(start) = r.start else { continue };
-        let starts = match (&r.rrule, r.recurrence_id) {
-            (Some(rule), None) => {
-                let mut v = repeats(r, rule, start, from, to, conv);
-                v.retain(|w| !moved.iter().any(|(uid, m)| *uid == r.uid && same(w, m, conv)));
-                v
-            }
+        let mut starts = match (&r.rrule, r.recurrence_id) {
+            (Some(rule), None) => repeats(r, rule, start, from, to, conv),
             _ => vec![start],
         };
+        if r.recurrence_id.is_none() && (r.rrule.is_some() || !r.rdates.is_empty()) {
+            for w in r.rdates.iter().filter(|w| (from..=to).contains(&w.local(conv).date())).take(MAX_REPEATS) {
+                if !starts.iter().any(|x| same(x, w, conv)) {
+                    starts.push(*w);
+                }
+            }
+            starts.retain(|w| !r.exdates.iter().any(|x| same(w, x, conv)) && !moved.iter().any(|(uid, m)| *uid == r.uid && same(w, m, conv)));
+        }
         // all day: the days it covers (the end date is the day after)
         let span = match (start, r.end) {
             (When::Date(a), Some(When::Date(b))) => (b - a).num_days().clamp(1, MAX_SPAN),
@@ -544,7 +575,7 @@ pub(crate) fn parse_with(text: &str, from: NaiveDate, to: NaiveDate, conv: ToLoc
             (_, Some(m)) => Some(Duration::minutes(m)),
             _ => None,
         };
-        let repeats = r.has_rrule || r.has_rdate || r.recurrence_id.is_some();
+        let repeats = r.has_rrule || !r.rdates.is_empty() || r.recurrence_id.is_some();
         for w in starts {
             if w.is_date() {
                 for k in 0..span {
@@ -1269,6 +1300,42 @@ mod tests {
         let e2 = IcsEvent { time: "16:30".into(), ..e };
         let out = patch_event(&raw_with("DTSTART;TZID=America/New_York:20261214T080000"), &e2, "Europe/Rome").unwrap();
         assert!(out.contains("DTSTART;TZID=America/New_York:20261214T103000\r\n"), "{out}");
+    }
+
+    /// The days an all-day event with these lines shows on
+    fn days(lines: &str) -> Vec<String> {
+        when_of(&cal(&format!("BEGIN:VEVENT\r\nUID:r\r\n{lines}\r\nSUMMARY:R\r\nEND:VEVENT")))
+    }
+
+    #[test]
+    fn the_nth_of_a_set() {
+        // the last working day of the month, the first weekend day, and one in a year
+        assert_eq!(days("DTSTART;VALUE=DATE:20261030\r\nRRULE:FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1;COUNT=4"), ["2026-10-30", "2026-11-30", "2026-12-31", "2027-01-29"]);
+        assert_eq!(days("DTSTART;VALUE=DATE:20261003\r\nRRULE:FREQ=MONTHLY;BYDAY=SA,SU;BYSETPOS=1;COUNT=3"), ["2026-10-03", "2026-11-01", "2026-12-05"]);
+        assert_eq!(days("DTSTART;VALUE=DATE:20261126\r\nRRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=TH;BYSETPOS=4;COUNT=1"), ["2026-11-26"]);
+        // the first working day, from the middle of a month on
+        assert_eq!(days("DTSTART;VALUE=DATE:20261015\r\nRRULE:FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=1;COUNT=3"), ["2026-10-15", "2026-11-02", "2026-12-01"]);
+    }
+
+    #[test]
+    fn a_day_of_the_week_on_a_day_of_the_month() {
+        assert_eq!(days("DTSTART;VALUE=DATE:20261113\r\nRRULE:FREQ=MONTHLY;BYDAY=FR;BYMONTHDAY=13;COUNT=2"), ["2026-11-13", "2027-08-13"]);
+    }
+
+    #[test]
+    fn every_other_week_from_sunday() {
+        // RFC 5545, 3.3.10: the same rule, two week starts
+        let rule = |w: &str| days(&format!("DTSTART;VALUE=DATE:20261201\r\nRRULE:FREQ=WEEKLY;INTERVAL=2;COUNT=4;BYDAY=TU,SU;WKST={w}"));
+        assert_eq!(rule("MO"), ["2026-12-01", "2026-12-06", "2026-12-15", "2026-12-20"]);
+        assert_eq!(rule("SU"), ["2026-12-01", "2026-12-13", "2026-12-15", "2026-12-27"]);
+    }
+
+    #[test]
+    fn days_added_to_a_series() {
+        // alone, with one left out, and one more to a rule
+        assert_eq!(days("DTSTART;VALUE=DATE:20261201\r\nRDATE;VALUE=DATE:20261203,20261210\r\nEXDATE;VALUE=DATE:20261203"), ["2026-12-01", "2026-12-10"]);
+        assert_eq!(days("DTSTART;VALUE=DATE:20261201\r\nRRULE:FREQ=WEEKLY;COUNT=2\r\nRDATE;VALUE=DATE:20261203,20261208"), ["2026-12-01", "2026-12-03", "2026-12-08"]);
+        assert_eq!(days("DTSTART:20261201T090000Z\r\nRDATE;VALUE=PERIOD:20261203T100000Z/PT1H"), ["2026-12-01 10:00", "2026-12-03 11:00"]);
     }
 
     #[test]

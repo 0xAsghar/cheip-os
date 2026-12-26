@@ -1,5 +1,6 @@
 //! Two-way sync of an account's calendars: the queue of the phone's
-//! changes goes up first, then what changed on the server comes down.
+//! changes goes up first (to the calendars that are still there), then what
+//! changed on the server comes down.
 //!
 //! Three rules hold everywhere: a change made on the phone is dropped only
 //! when the server has it, or has something newer that was read; nothing on
@@ -504,12 +505,14 @@ struct Run<'a, D: Desk> {
     broken: bool,
     /// other accounts with something to send now
     more: BTreeSet<String>,
+    /// a change was for a calendar that is not there: list them again
+    lost: bool,
 }
 
 /// One account, once: the queue, the list of calendars, each calendar.
 /// `zone`: the phone's IANA zone. `at`: when it began (Unix seconds)
 pub fn run_account<D: Desk>(http: &dyn Http, desk: &D, account: &str, zone: &str, today: NaiveDate, at: i64) -> Outcome {
-    let mut r = Run { http, desk, account, zone, today, toasts: Vec::new(), touched: BTreeSet::new(), partial: false, first: None, broken: false, more: BTreeSet::new() };
+    let mut r = Run { http, desk, account, zone, today, toasts: Vec::new(), touched: BTreeSet::new(), partial: false, first: None, broken: false, more: BTreeSet::new(), lost: false };
     let end = r.all();
     // what the server's copy won is true on the screen as well
     for cal in std::mem::take(&mut r.touched) {
@@ -577,10 +580,20 @@ impl<D: Desk> Run<'_, D> {
     }
 
     fn all(&mut self) -> Result<(), End> {
+        // with something to send, first where to: Nextcloud takes changes
+        // for a calendar in its trash too, and they would be gone with it
+        let id = self.account.to_string();
+        let waits = self.with(move |s| s.data.pending.iter().any(|p| s.data.account_cals.iter().any(|c| c.id == p.cal && c.account == id)))?;
+        if waits {
+            self.check()?;
+            self.list_calendars()?;
+        }
         self.send_queue()?;
         self.check()?;
         let told = self.toasts.len();
-        self.list_calendars()?;
+        if !waits || self.lost {
+            self.list_calendars()?;
+        }
         // events that came back from a calendar that is gone: what waits
         // for them goes up now
         if self.toasts.len() > told {
@@ -654,6 +667,11 @@ impl<D: Desk> Run<'_, D> {
                     return Ok(());
                 }
                 let up = self.put_or_delete(&url, &item);
+                // "no such calendar" can be a 409 as well (RFC 4918, 9.7.1)
+                if up == Upload::Refused(409) && caldav::read(self.http, &url, &item.href) == Err(DavError::NotFound) {
+                    self.lost = true;
+                    return Ok(());
+                }
                 let it = item.clone();
                 let next = self.with(move |s| {
                     let n = decide(s, &it, &up);
@@ -682,7 +700,10 @@ impl<D: Desk> Run<'_, D> {
                 Ok(c) => c,
                 // the calendar itself is gone: the change waits, and the
                 // list of calendars, next, says what is still there
-                Err(DavError::NotFound) => return Ok(()),
+                Err(DavError::NotFound) => {
+                    self.lost = true;
+                    return Ok(());
+                }
                 Err(e) => return self.trouble(e),
             };
             let seen = look(&item, copy.as_ref(), self.zone);
@@ -730,7 +751,11 @@ impl<D: Desk> Run<'_, D> {
     /// `upload`, and the phone's file brought up to it before the change
     /// leaves the queue: the old text would bring the old event back
     fn put_or_delete(&self, url: &str, item: &Pending) -> Upload {
-        let up = upload(self.http, url, item);
+        let mut up = upload(self.http, url, item);
+        // Nextcloud says "not found" too when the user may not delete it
+        if up == Upload::Gone && is_delete(item) && matches!(caldav::read(self.http, url, &item.href), Ok(Some(_))) {
+            up = Upload::Refused(404);
+        }
         let Upload::Done { etag } = &up else {
             if up == Upload::Gone && is_delete(item) {
                 self.keep_copy(item, None);
@@ -1270,6 +1295,7 @@ mod tests {
             match self.method.as_str() {
                 "PUT" => "put",
                 "DELETE" => "delete",
+                "GET" => "file",
                 "PROPFIND" if self.header("Depth") == "1" => "list",
                 "PROPFIND" => "state",
                 _ if self.body.contains("sync-collection") => "delta",
@@ -1300,6 +1326,9 @@ mod tests {
         calls: RefCell<Vec<Call>>,
         /// PUT answers carry no etag
         shy: Cell<bool>,
+        /// as Nextcloud: nothing is said of a missing resource in a
+        /// multiget, and "if it is this version" is a 412 on it, not a 404
+        mute: Cell<bool>,
         /// the calendars listed; empty: just "work"
         cals: RefCell<Vec<&'static str>>,
         /// runs while a request is on its way
@@ -1350,7 +1379,7 @@ mod tests {
                 || match c.header("If-Match") {
                     "" => false,
                     "*" => now.is_none(),
-                    m => now.as_deref() != Some(m),
+                    m => now.as_deref() != Some(m) && (now.is_some() || c.kind() == "put" || self.mute.get()),
                 };
             match c.kind() {
                 "put" | "delete" if blocked => (412, String::new(), String::new()),
@@ -1358,6 +1387,7 @@ mod tests {
                     let etag = self.set_path(&c.path, &c.body);
                     (if now.is_some() { 204 } else { 201 }, if self.shy.get() { String::new() } else { etag }, String::new())
                 }
+                "file" => (if now.is_some() { 200 } else { 404 }, String::new(), String::new()),
                 "delete" if now.is_none() => (404, String::new(), String::new()),
                 "delete" => {
                     self.items.borrow_mut().remove(&c.path);
@@ -1383,6 +1413,7 @@ mod tests {
                 _ => {
                     let asked = c.body.split("<d:href>").skip(1).map(|p| p.split("</d:href>").next().unwrap());
                     ok(asked
+                        .filter(|p| !self.mute.get() || self.items.borrow().contains_key(*p))
                         .map(|p| match self.items.borrow().get(p) {
                             Some((e, raw)) => prop(p, format!("<d:getetag>{e}</d:getetag><c:calendar-data>{raw}</c:calendar-data>")),
                             None => gone(p),
@@ -1627,7 +1658,7 @@ mod tests {
         h.set("a", &text("a", "Theirs", LATER));
         let o = p.sync(&h);
         assert_eq!(o.toasts, ["“Mine” was changed on the server. The server copy is kept."]);
-        assert_eq!(h.kinds()[..3], ["put", "get", "put"]);
+        assert_eq!(h.kinds()[..4], ["list", "put", "get", "put"]);
         settled(&p, &h, &["New", "Theirs"]);
     }
 
@@ -1654,7 +1685,7 @@ mod tests {
         p.add("New");
         h.fail("put", Fault::Status(401));
         let o = p.sync(&h);
-        assert_eq!(h.kinds(), ["put"]);
+        assert_eq!(h.kinds(), ["list", "put"]);
         assert_eq!(p.queue().len(), 2);
         assert_eq!(o.error.as_deref(), Some("Wrong username or password"));
         assert_eq!(p.account().error, "Wrong username or password");
@@ -1695,7 +1726,7 @@ mod tests {
             h.fail("put", fault);
             assert_eq!(p.sync(&h).error.as_deref(), Some(error));
             // one lost answer is not yet a lost connection
-            assert_eq!(h.kinds().len() == 1, !lost);
+            assert_eq!(h.kinds().len() == 2, !lost);
             assert_eq!((p.queue().len(), p.titles()), (1, vec!["B".to_string()]));
         }
     }
@@ -1830,7 +1861,7 @@ mod tests {
         p.sync(&h);
         p.rename("C", "D");
         assert!(p.sync(&h).toasts.is_empty());
-        assert_eq!(h.kinds()[..3], ["put", "get", "put"]);
+        assert_eq!(h.kinds()[..4], ["list", "put", "get", "put"]);
         settled(&p, &h, &["D"]);
         assert!(h.raw("a").unwrap().contains("X-NOTE:keep me"));
     }
@@ -1912,7 +1943,7 @@ mod tests {
         forget_etag(&p);
         p.rename("A", "B");
         assert!(p.sync(&h).toasts.is_empty());
-        assert_eq!(h.kinds()[..2], ["get", "put"]);
+        assert_eq!(h.kinds()[..3], ["list", "get", "put"]);
         assert_eq!(h.puts()[0].0, "\"v1\"");
         settled(&p, &h, &["B"]);
 
@@ -1939,7 +1970,7 @@ mod tests {
             h.fail("get", fault);
             let o = p.sync(&h);
             assert!(o.toasts.is_empty() && o.error.is_some());
-            assert_eq!(h.kinds(), ["put", "get"]);
+            assert_eq!(h.kinds(), ["list", "put", "get"]);
             assert_eq!((p.queue().len(), p.titles()), (1, vec!["Mine".to_string()]));
             p.sync(&h);
             settled(&p, &h, &["Theirs"]);
@@ -2003,7 +2034,7 @@ mod tests {
         h.fail("put", Fault::None);
         h.fail("put", Fault::Down);
         p.sync(&h);
-        assert_eq!((h.kinds(), p.queue().len()), (vec!["put", "put"], 1));
+        assert_eq!((h.kinds(), p.queue().len()), (vec!["list", "put", "put"], 1));
         assert_eq!(p.titles(), ["B", "New"], "not the old text from the file");
         assert_eq!(p.files.borrow()[CAL][0].etag, "\"v2\"");
         p.delete("B");
@@ -2185,9 +2216,9 @@ mod tests {
         let (p, h) = synced();
         p.rename("A", "B");
         p.add("New");
-        p.left.set(1);
+        p.left.set(2);
         let o = p.sync(&h);
-        assert_eq!((h.kinds(), o.error), (vec!["put"], None));
+        assert_eq!((h.kinds(), o.error), (vec!["list", "put"], None));
         assert_eq!(p.queue().len(), 1);
         assert_eq!(p.titles(), ["B", "New"]);
         p.left.set(1000);
@@ -2261,7 +2292,7 @@ mod tests {
         assert_eq!(p.change("A", save("09:00", "A2", None, "a1/c2")), Applied::Done);
         assert_eq!(p.titles(), ["A2"]);
         p.sync(&h);
-        assert_eq!(h.kinds()[..2], ["put", "delete"]);
+        assert_eq!(h.kinds()[..3], ["list", "put", "delete"]);
         settled(&p, &h, &["A2"]);
         let (path, (_, raw)) = h.items.borrow().iter().next().map(|(a, b)| (a.clone(), b.clone())).unwrap();
         assert!(path.starts_with("/cal/home/") && raw.contains("X-NOTE:keep me") && !raw.contains("UID:a\r\n"));
@@ -2720,7 +2751,6 @@ mod tests {
                         assert_eq!(p.save_opened(&was, time, new, HOME_CAL), Ok(Applied::Done));
                     }
                     if gone {
-                        h.fail("put", Fault::Status(500));
                         *h.cals.borrow_mut() = vec!["work"];
                     } else {
                         h.fail("put", Fault::Status(403));
@@ -2978,7 +3008,7 @@ mod tests {
         p.files.borrow_mut().get_mut(CAL).unwrap()[0].etag = "W/\"v1\"".into();
         p.rename("A", "B");
         p.sync(&h);
-        assert_eq!(h.kinds()[..2], ["get", "put"]);
+        assert_eq!(h.kinds()[..3], ["list", "get", "put"]);
         settled(&p, &h, &["B"]);
     }
 
@@ -3059,7 +3089,7 @@ mod tests {
         h.fail("put", Fault::Lost);
         h.fail("put", Fault::Lost);
         assert!(p.sync(&h).error.is_some());
-        assert_eq!(h.kinds(), ["put", "put"]);
+        assert_eq!(h.kinds(), ["list", "put", "put"]);
         assert_eq!(p.queue().len(), 3);
         p.sync(&h);
         settled(&p, &h, &["A", "N1", "N2", "N3"]);
@@ -3082,6 +3112,74 @@ mod tests {
         assert_eq!(p.sync(&h).toasts, ["The calendar of “A2” is no longer on the server. The event is kept on this phone.", "“B” could not be deleted: its calendar is no longer on the server."]);
         assert_eq!((p.titles(), p.event("A2").cal.as_str()), (vec!["A2".to_string()], ""));
         assert!(p.queue().is_empty());
+    }
+
+    #[test]
+    fn a_calendar_in_the_servers_trash() {
+        // Nextcloud still takes changes for it: they would be gone with it
+        let (p, h) = synced();
+        h.set("b", &text("b", "B", OLD));
+        p.sync(&h);
+        p.rename("A", "A2");
+        p.delete("B");
+        p.add("New");
+        *h.cals.borrow_mut() = vec!["home"];
+        let o = p.sync(&h);
+        assert_eq!(o.toasts, ["The calendar of “A2” is no longer on the server. The event is kept on this phone.", "“B” could not be deleted: its calendar is no longer on the server.", "“New” could not be saved to work. It is kept on this phone."]);
+        assert_eq!((p.titles(), p.queue().len(), o.error), (vec!["A2".to_string(), "New".to_string()], 0, None));
+        assert_eq!(h.count("put") + h.count("delete"), 0);
+        assert_eq!(h.count("list"), 1);
+    }
+
+    #[test]
+    fn no_calendar_can_be_a_409() {
+        // Radicale, when the list of calendars did not say it before
+        let (p, h) = synced();
+        p.rename("A", "A2");
+        *h.cals.borrow_mut() = vec!["home"];
+        h.fail("list", Fault::Status(500));
+        h.fail("put", Fault::Status(409));
+        h.fail("get", Fault::Status(404));
+        assert_eq!(p.sync(&h).toasts, ["The calendar of “A2” is no longer on the server. The event is kept on this phone."]);
+        assert_eq!((p.titles(), p.queue().len()), (vec!["A2".to_string()], 0));
+        // the calendar is there: the server does not want the change
+        let (p, h) = synced();
+        p.rename("A", "A2");
+        h.fail("put", Fault::Status(409));
+        assert_eq!(p.sync(&h).toasts, ["“A2” could not be changed on the server."]);
+        settled(&p, &h, &["A"]);
+    }
+
+    #[test]
+    fn a_delete_that_is_not_allowed_can_be_a_404() {
+        // Nextcloud, a shared calendar that became read only
+        let (p, h) = synced();
+        p.delete("A");
+        h.fail("delete", Fault::Status(404));
+        let o = p.sync(&h);
+        assert_eq!((o.toasts, o.error), (vec!["“A” could not be changed on the server.".to_string()], None));
+        settled(&p, &h, &["A"]);
+    }
+
+    #[test]
+    fn deleted_on_a_server_that_does_not_say_so() {
+        // our own delete, whose answer was lost
+        let (p, h) = synced();
+        h.mute.set(true);
+        p.delete("A");
+        h.fail("delete", Fault::Lost);
+        p.sync(&h);
+        let o = p.sync(&h);
+        assert_eq!((o.toasts.len(), o.error), (0, None));
+        settled(&p, &h, &[]);
+        // somebody else's, while the phone had an edit
+        let (p, h) = synced();
+        h.mute.set(true);
+        p.rename("A", "A2");
+        h.drop_item("a");
+        let o = p.sync(&h);
+        assert_eq!((o.toasts, o.error), (vec!["“A2” was deleted on the server.".to_string()], None));
+        settled(&p, &h, &[]);
     }
 
     #[test]
@@ -3123,5 +3221,141 @@ mod tests {
         assert_eq!(server_url(" cloud.example.org "), "https://cloud.example.org/");
         assert_eq!(server_url("https://ada:secret@cloud.example.org/dav"), "https://cloud.example.org/dav");
         assert_eq!(server_url("http://cloud.example.org"), "http://cloud.example.org/");
+    }
+
+    // ---- a real server ----
+
+    /// A server, and the answer to one kind of request that never comes
+    #[cfg(feature = "native")]
+    struct Cut<'a>(&'a crate::dav::Basic, Cell<&'static str>);
+    #[cfg(feature = "native")]
+    impl Http for Cut<'_> {
+        fn send(&self, method: &str, url: &str, headers: &[(&str, &str)], body: &str) -> Result<Resp, String> {
+            let r = self.0.send(method, url, headers, body);
+            if self.1.get() == method {
+                self.1.set("");
+                return Err("Network Error".into());
+            }
+            r
+        }
+        fn auth(&self) -> Option<String> {
+            self.0.auth()
+        }
+        fn site(&self) -> Option<String> {
+            self.0.site()
+        }
+    }
+
+    /// Both ways against a real server, in a calendar of its own that is
+    /// deleted at the end. For a test account that has a calendar already:
+    /// `CHEIP_DAV_URL=... CHEIP_DAV_USER=... CHEIP_DAV_PASS=... cargo test
+    /// --no-default-features --features screens --lib live_round_trip --
+    /// --ignored`. Without the three it does nothing
+    #[cfg(feature = "native")]
+    #[test]
+    #[ignore = "needs a CalDAV server"]
+    fn live_round_trip() {
+        let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+        let (Some(url), Some(user), Some(pass)) = (var("CHEIP_DAV_URL"), var("CHEIP_DAV_USER"), var("CHEIP_DAV_PASS")) else {
+            println!("skipped: CHEIP_DAV_URL, CHEIP_DAV_USER and CHEIP_DAV_PASS are not set");
+            return;
+        };
+        let site = server_url(&url);
+        let bad = crate::dav::Basic { user: user.clone(), pass: format!("{pass}x"), site: site.clone() };
+        let http = crate::dav::Basic { user, pass, site: site.clone() };
+        // the other device
+        let dev = |method: &str, at: &str, body: &str| {
+            let auth = http.header();
+            let kind = if method == "PUT" { "text/calendar; charset=utf-8" } else { "application/xml; charset=utf-8" };
+            http.send(method, at, &[("Authorization", &auth), ("Content-Type", kind)], body).unwrap()
+        };
+        let found = caldav::discover(&http, &site).unwrap();
+        assert_eq!(caldav::discover(&bad, &site).unwrap_err(), DavError::Auth);
+        let cal = format!("{}/cheip-test-{}/", found.home.trim_end_matches('/'), ics::new_uid().split('@').next().unwrap());
+        assert_eq!(dev("MKCALENDAR", &cal, "").status, 201);
+        // whatever happens, nothing stays on the server
+        struct Clean<F: Fn()>(F);
+        impl<F: Fn()> Drop for Clean<F> {
+            fn drop(&mut self) {
+                (self.0)();
+            }
+        }
+        let _clean = Clean(|| {
+            dev("DELETE", &cal, "");
+        });
+
+        let p = Phone::new();
+        {
+            let mut s = p.store.borrow_mut();
+            s.data.accounts[0].home = found.home.clone();
+            let _ = s.set_account_cals("a1", &caldav::list(&http, &found.home).unwrap());
+            for c in s.data.account_cals.iter_mut() {
+                c.shown = c.href == cal;
+            }
+        }
+        let id = p.store.borrow().data.account_cals.iter().find(|c| c.shown).expect("the new calendar is listed").id.clone();
+        let cut = Cut(&http, Cell::new(""));
+        let sync = || {
+            let o = run_account(&cut, &p, "a1", ZONE, today(), 1000);
+            (o.toasts, o.error)
+        };
+        let fine = (Vec::new(), None);
+        let there = |href: &str| Some(dev("GET", href, "")).filter(|r| r.status == 200).map(|r| r.body);
+        let settled = |titles: &[&str]| assert_eq!((p.titles(), p.queue().len()), (titles.iter().map(|t| t.to_string()).collect(), 0));
+        assert_eq!(sync(), fine);
+
+        // a new event, its answer lost, changed again before the next sync
+        assert!(add_event(&mut p.store.borrow_mut(), &id, "2026-12-29", "09:00", "New", 30, ZONE, LATER));
+        cut.1.set("PUT");
+        assert!(sync().1.is_some());
+        p.rename("New", "New 2");
+        assert_eq!(sync(), fine);
+        settled(&["New 2"]);
+        let mine = p.event("New 2").href;
+        assert!(there(&mine).unwrap().contains("SUMMARY:New 2"));
+
+        // theirs: comes, is changed here, and keeps its own lines
+        let a = format!("{cal}a.ics");
+        assert!(dev("PUT", &a, &text("a", "A", OLD)).status < 300);
+        assert_eq!(sync(), fine);
+        p.rename("A", "A2");
+        assert_eq!(sync(), fine);
+        let raw = there(&a).unwrap();
+        assert!(raw.contains("SUMMARY:A2") && raw.contains("X-NOTE:keep me"), "{raw}");
+
+        // changed on both sides: theirs stays
+        p.rename("A2", "Mine");
+        assert!(dev("PUT", &a, &text("a", "Theirs", LATER)).status < 300);
+        assert_eq!(sync(), (vec!["“Mine” was changed on the server. The server copy is kept.".to_string()], None));
+        settled(&["New 2", "Theirs"]);
+
+        // deleted there while it was changed here, and deleted here with the answer lost
+        p.rename("Theirs", "Mine");
+        assert!(dev("DELETE", &a, "").status < 300);
+        p.delete("New 2");
+        cut.1.set("DELETE");
+        let first = sync();
+        assert_eq!(first.0, ["“Mine” was deleted on the server."]);
+        assert_eq!(sync(), fine);
+        settled(&[]);
+        assert_eq!((there(&a), there(&mine)), (None, None));
+
+        // all gone, and the server does not know our token
+        assert!(dev("PUT", &a, &text("a", "A", OLD)).status < 300);
+        assert_eq!(sync(), fine);
+        settled(&["A"]);
+        assert!(dev("DELETE", &a, "").status < 300);
+        p.store.borrow_mut().data.account_cals.iter_mut().find(|c| c.id == id).unwrap().sync_token = "data:,unknown".into();
+        assert_eq!(sync(), fine);
+        settled(&[]);
+        assert!(!p.store.borrow().data.account_cals.iter().find(|c| c.id == id).unwrap().sync_token.starts_with("data:"));
+
+        // the calendar goes while an event of it waits
+        assert!(add_event(&mut p.store.borrow_mut(), &id, "2026-12-29", "09:00", "Kept", 30, ZONE, LATER));
+        assert!(dev("DELETE", &cal, "").status < 300);
+        let (toasts, error) = sync();
+        assert!(toasts.len() == 1 && toasts[0].starts_with("“Kept” could not be saved to ") && error.is_none(), "{toasts:?} {error:?}");
+        settled(&["Kept"]);
+        assert_eq!(p.event("Kept").cal, "");
     }
 }
