@@ -48,6 +48,11 @@ pub struct Calendar {
 const MAX_REPEATS: usize = 1000;
 /// Days of an all-day event shown, at most
 const MAX_SPAN: i64 = 31;
+/// Most days that repeating and long events of one file give together: past
+/// it, the ones nearest to today
+const MAX_FILE: usize = 10_000;
+/// The longest length, or time before the start, that is believed (minutes)
+const MAX_LENGTH: i64 = 10 * 366 * 1440;
 
 /// The events of `text` in the phone's time zone. Single events are all
 /// kept; a repeating one gives its occurrences from `from` to `to`
@@ -221,16 +226,22 @@ fn zone(id: &str) -> Option<Tz> {
     win.parse().ok()
 }
 
+/// A year with four digits: far from where dates end, so that a little more
+/// or less is always a date
+fn sane(d: NaiveDate) -> bool {
+    (1..=9999).contains(&d.year())
+}
+
 fn when(value: &str, p: &Prop) -> Option<When> {
     let v = value.trim();
     if p.param("VALUE").is_some_and(|x| x.eq_ignore_ascii_case("DATE")) || v.len() == 8 {
-        return NaiveDate::parse_from_str(v.get(..8)?, "%Y%m%d").ok().map(When::Date);
+        return NaiveDate::parse_from_str(v.get(..8)?, "%Y%m%d").ok().filter(|d| sane(*d)).map(When::Date);
     }
     let (v, utc) = match v.strip_suffix(['Z', 'z']) {
         Some(x) => (x, true),
         None => (v, false),
     };
-    let n = NaiveDateTime::parse_from_str(v, "%Y%m%dT%H%M%S").or_else(|_| NaiveDateTime::parse_from_str(v, "%Y%m%dT%H%M")).ok()?;
+    let n = NaiveDateTime::parse_from_str(v, "%Y%m%dT%H%M%S").or_else(|_| NaiveDateTime::parse_from_str(v, "%Y%m%dT%H%M")).ok().filter(|n| sane(n.date()))?;
     Some(if utc {
         When::Utc(n)
     } else {
@@ -249,25 +260,25 @@ fn minutes(d: &str) -> Option<i64> {
         None => (false, d.strip_prefix('+').unwrap_or(d)),
     };
     let d = d.strip_prefix(['P', 'p'])?;
-    let (mut total, mut num, mut in_time) = (0i64, String::new(), false);
+    let (mut total, mut num, mut in_time) = (0i64, None::<i64>, false);
     for c in d.chars() {
         match c.to_ascii_uppercase() {
             'T' => in_time = true,
-            c if c.is_ascii_digit() => num.push(c),
+            c if c.is_ascii_digit() => num = Some(num.unwrap_or(0).saturating_mul(10).saturating_add(c as i64 - '0' as i64)),
             u => {
-                let n: i64 = num.parse().ok()?;
-                num.clear();
-                total += match (u, in_time) {
-                    ('W', _) => n * 7 * 1440,
-                    ('D', _) => n * 1440,
-                    ('H', true) => n * 60,
+                let n = num.take()?;
+                total = total.saturating_add(match (u, in_time) {
+                    ('W', _) => n.saturating_mul(7 * 1440),
+                    ('D', _) => n.saturating_mul(1440),
+                    ('H', true) => n.saturating_mul(60),
                     ('M', true) => n,
                     ('S', true) => n / 60,
                     _ => return None,
-                };
+                });
             }
         }
     }
+    let total = total.min(MAX_LENGTH);
     Some(if neg { -total } else { total })
 }
 
@@ -559,7 +570,9 @@ fn repeats(r: &Raw, rule: &Rule, start: When, from: NaiveDate, to: NaiveDate, co
                 }
             }
             n += 1;
-            let day = w.local(conv).date();
+            // the zone moves it by a day at most: long before the window
+            // there is no need to know where to
+            let day = if (from - d).num_days() > 2 { d } else { w.local(conv).date() };
             if day >= from && day <= to && !r.exdates.iter().any(|x| same(&w, x, conv)) {
                 out.push(w);
                 if out.len() >= MAX_REPEATS {
@@ -582,8 +595,14 @@ pub(crate) fn parse_with(text: &str, from: NaiveDate, to: NaiveDate, conv: ToLoc
     let (name, raws) = read(text);
     // occurrences moved or cancelled one by one: (uid, the occurrence)
     let moved: Vec<(String, When)> = raws.iter().filter_map(|r| Some((r.uid.clone(), r.recurrence_id?))).collect();
-    let mut events = Vec::new();
+    // single events are bounded by the file; one line can give a thousand
+    // of the others
+    let (mut events, mut many): (Vec<IcsEvent>, Vec<IcsEvent>) = (Vec::new(), Vec::new());
+    let today = conv(Utc::now()).date();
     for r in &raws {
+        if many.len() > 2 * MAX_FILE {
+            nearest(&mut many, MAX_FILE, today, |e| &e.date);
+        }
         if r.cancelled {
             continue;
         }
@@ -612,18 +631,19 @@ pub(crate) fn parse_with(text: &str, from: NaiveDate, to: NaiveDate, conv: ToLoc
             _ => None,
         };
         let repeats = r.has_rrule || r.has_rdate || r.recurrence_id.is_some();
+        let out = if starts.len() > 1 || span > 1 { &mut many } else { &mut events };
         for w in starts {
             if w.is_date() {
                 for k in 0..span {
                     let day = w.wall().date() + Duration::days(k);
-                    events.push(IcsEvent { uid: r.uid.clone(), date: day.format("%Y-%m-%d").to_string(), all_day: true, title: r.title.clone(), place: r.place.clone(), alarm: r.alarm, repeats, multi_day: span > 1, ..Default::default() });
+                    out.push(IcsEvent { uid: r.uid.clone(), date: day.format("%Y-%m-%d").to_string(), all_day: true, title: r.title.clone(), place: r.place.clone(), alarm: r.alarm, repeats, multi_day: span > 1, ..Default::default() });
                 }
             } else {
                 let t = w.local(conv);
-                let finish = length.map(|l| t + l).filter(|e| *e > t);
+                let finish = length.and_then(|l| t.checked_add_signed(l)).filter(|e| *e > t);
                 let multi_day = finish.is_some_and(|e| e.date() != t.date());
                 let end = finish.filter(|e| e.date() == t.date()).map(|e| e.format("%H:%M").to_string()).unwrap_or_default();
-                events.push(IcsEvent {
+                out.push(IcsEvent {
                     uid: r.uid.clone(),
                     date: t.format("%Y-%m-%d").to_string(),
                     time: t.format("%H:%M").to_string(),
@@ -638,8 +658,18 @@ pub(crate) fn parse_with(text: &str, from: NaiveDate, to: NaiveDate, conv: ToLoc
             }
         }
     }
+    if many.len() > MAX_FILE {
+        nearest(&mut many, MAX_FILE, today, |e| &e.date);
+    }
+    events.append(&mut many);
     events.sort_by(|a, b| (&a.date, &a.time).cmp(&(&b.date, &b.time)));
     Calendar { name, events }
+}
+
+/// Leaves the `most` of `v` that are nearest to `today`. `date`: YYYY-MM-DD
+pub fn nearest<T>(v: &mut Vec<T>, most: usize, today: NaiveDate, date: impl Fn(&T) -> &str) {
+    v.sort_by_cached_key(|e| date(e).parse::<NaiveDate>().map(|d| (d - today).num_days().abs()).unwrap_or(i64::MAX));
+    v.truncate(most);
 }
 
 // ---- writing ----
@@ -682,17 +712,20 @@ fn dt_text(n: NaiveDateTime) -> String {
 
 /// DTSTART and DTEND lines (not folded) for `e`. `name` is the TZID to
 /// write, if any; `convert` moves the clock times from the first zone
-/// (where `e` is written) to the second (the zone of `name`)
-fn time_lines(e: &IcsEvent, name: Option<&str>, convert: Option<(Tz, Tz)>, with_end: bool) -> Option<(String, Option<String>)> {
+/// (where `e` is written) to the second (the zone of `name`). `length`: of
+/// an event that says no end, in minutes; None: it gets no end line
+fn time_lines(e: &IcsEvent, name: Option<&str>, convert: Option<(Tz, Tz)>, length: Option<i64>) -> Option<(String, Option<String>)> {
     let day = NaiveDate::parse_from_str(&e.date, "%Y-%m-%d").ok()?;
     if e.all_day {
         let end = day.succ_opt()?;
-        return Some((format!("DTSTART;VALUE=DATE:{}", day.format("%Y%m%d")), with_end.then(|| format!("DTEND;VALUE=DATE:{}", end.format("%Y%m%d")))));
+        return Some((format!("DTSTART;VALUE=DATE:{}", day.format("%Y%m%d")), Some(format!("DTEND;VALUE=DATE:{}", end.format("%Y%m%d")))));
     }
     let start = day.and_time(chrono::NaiveTime::parse_from_str(&e.time, "%H:%M").ok()?);
     let end = match chrono::NaiveTime::parse_from_str(&e.end, "%H:%M").ok() {
-        Some(t) if day.and_time(t) > start => day.and_time(t),
-        _ => start + Duration::hours(1),
+        Some(t) if day.and_time(t) > start => Some(day.and_time(t)),
+        // moved so late that its end is another day's
+        Some(_) => start.checked_add_signed(Duration::hours(1)),
+        None => length.and_then(|m| start.checked_add_signed(Duration::minutes(m))),
     };
     let to_zone = |n: NaiveDateTime| match convert {
         Some((from, to)) => instant(n, from).map_or(n, |t| t.with_timezone(&to).naive_local()),
@@ -704,7 +737,7 @@ fn time_lines(e: &IcsEvent, name: Option<&str>, convert: Option<(Tz, Tz)>, with_
         Some(z) => format!("{k};TZID={z}:{}", dt_text(to_zone(n))),
         None => format!("{k}:{}", dt_text(to_zone(n))),
     };
-    Some((line("DTSTART", start), with_end.then(|| line("DTEND", end))))
+    Some((line("DTSTART", start), end.map(|t| line("DTEND", t))))
 }
 
 /// A change of a zone's clock: one part of a VTIMEZONE
@@ -864,7 +897,7 @@ fn alarm_lines(minutes: i32, title: &str) -> Vec<String> {
 pub fn write_event(e: &IcsEvent, tz: &str, stamp: &str) -> String {
     let zone_name = tz.parse::<Tz>().ok().map(|_| tz);
     let mut lines: Vec<String> = vec!["BEGIN:VCALENDAR".into(), "PRODID:-//Cheip OS//Calendar//EN".into(), "VERSION:2.0".into(), "BEGIN:VEVENT".into(), format!("UID:{}", e.uid), format!("DTSTAMP:{stamp}")];
-    let times = time_lines(e, zone_name, None, true);
+    let times = time_lines(e, zone_name, None, Some(60));
     if let Some((s, end)) = &times {
         lines.push(s.clone());
         lines.extend(end.clone());
@@ -938,11 +971,12 @@ fn vevents(props: &[Option<Prop>]) -> Vec<(usize, usize)> {
 pub const KEEP_ALARM: i32 = -1;
 
 /// `raw` (a calendar file as a server keeps it) with the event whose UID is
-/// `e.uid` changed to `e`: start, end, title, place and first alarm are
-/// written again, SEQUENCE and DTSTAMP bumped, every other line left byte
-/// for byte. The times of `e` are in `tz`; an event that has its own TZID
-/// keeps it, and its VTIMEZONE (`with_zone`). None when the event is not there or repeats (RRULE, RDATE,
-/// RECURRENCE-ID)
+/// `e.uid` changed to `e`: start and end (only when they are others now),
+/// title, place and first alarm are written again, SEQUENCE and DTSTAMP
+/// bumped, every other line left byte for byte. The times of `e` are in
+/// `tz`; an event that has its own TZID keeps it, and its VTIMEZONE
+/// (`with_zone`). None when the event is not there or repeats (RRULE,
+/// RDATE, RECURRENCE-ID)
 pub fn patch_event(raw: &str, e: &IcsEvent, tz: &str) -> Option<String> {
     let g = groups(raw);
     let props: Vec<Option<Prop>> = g.iter().map(|x| prop(&x.logical)).collect();
@@ -979,11 +1013,16 @@ pub fn patch_event(raw: &str, e: &IcsEvent, tz: &str) -> Option<String> {
         None => (phone.map(|_| tz.to_string()), None),
     };
     let had_end = props[s + 1..t].iter().flatten().any(|p| p.name == "DTEND" || p.name == "DURATION");
-    let (start_line, end_line) = time_lines(e, name.as_deref(), convert, had_end || !e.end.is_empty() || e.all_day)?;
+    // an end that is not after the start shows as none: no length
+    let (start_line, end_line) = time_lines(e, name.as_deref(), convert, had_end.then_some(0))?;
+    // the same start and end: their lines stay as they are, whatever they say
+    let here = |u: DateTime<Utc>| phone.map_or_else(|| u.with_timezone(&chrono::Local).naive_local(), |z| u.with_timezone(&z).naive_local());
+    let day = NaiveDate::parse_from_str(&e.date, "%Y-%m-%d").ok()?;
+    let same_time = parse_with(raw, day, day, &here).events.iter().any(|w| w.uid == e.uid.trim() && (&w.date, &w.time, &w.end, w.all_day, w.multi_day) == (&e.date, &e.time, &e.end, e.all_day, false));
     let stamp = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
 
     let mut out: String = g[..=s].iter().map(|x| x.raw.as_str()).collect();
-    let (mut did_start, mut did_end, mut did_title, mut did_place, mut did_alarm, mut did_seq, mut did_stamp) = (false, false, false, false, false, false, false);
+    let (mut did_start, mut did_end, mut did_title, mut did_place, mut did_alarm, mut did_seq, mut did_stamp) = (same_time, same_time, false, false, false, false, false);
     let want_alarm = e.alarm.filter(|m| *m > 0);
     let keep_alarm = e.alarm == Some(KEEP_ALARM);
     let mut depth = 0;
@@ -1028,6 +1067,7 @@ pub fn patch_event(raw: &str, e: &IcsEvent, tz: &str) -> Option<String> {
             continue;
         }
         match p.name.as_str() {
+            "DTSTART" | "DTEND" | "DURATION" if same_time => out.push_str(&gr.raw),
             "DTSTART" => {
                 if !did_start {
                     out.push_str(&nl(&start_line));
@@ -1067,7 +1107,7 @@ pub fn patch_event(raw: &str, e: &IcsEvent, tz: &str) -> Option<String> {
             "SEQUENCE" => {
                 if !did_seq {
                     let n: i64 = p.value.trim().parse().unwrap_or(0);
-                    out.push_str(&nl(&format!("SEQUENCE:{}", n + 1)));
+                    out.push_str(&nl(&format!("SEQUENCE:{}", n.saturating_add(1))));
                     did_seq = true;
                 }
             }
@@ -1108,7 +1148,7 @@ pub fn patch_event(raw: &str, e: &IcsEvent, tz: &str) -> Option<String> {
         out.push_str(&nl(&format!("DTSTAMP:{stamp}")));
     }
     out.extend(g[t..].iter().map(|x| x.raw.as_str()));
-    Some(with_zone(out, &start_line, end_line.as_deref(), eol))
+    Some(if same_time { out } else { with_zone(out, &start_line, end_line.as_deref(), eol) })
 }
 
 /// What tells one version of the event `uid` from another, however the
@@ -1217,6 +1257,7 @@ pub fn host(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Local;
 
     const PLAIN: &str = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a@x\r\nDTSTAMP:20261201T100000Z\r\nSEQUENCE:2\r\nDTSTART:20261215T090000Z\r\nDTEND:20261215T100000Z\r\nSUMMARY:A\r\nBEGIN:VALARM\r\nUID:alarm\r\nTRIGGER;VALUE=DATE-TIME:20261215T080000Z\r\nACTION:DISPLAY\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 
@@ -1676,6 +1717,103 @@ mod tests {
             let e = cal(&format!("BEGIN:VEVENT\r\nUID:r\r\nDTSTART;VALUE=DATE:20261201\r\n{l}\r\nSUMMARY:R\r\nEND:VEVENT")).events;
             assert!(e.len() == 1 && e[0].repeats, "{l}");
         }
+    }
+
+    #[test]
+    fn values_out_of_this_world() {
+        let one = |lines: &str| cal(&format!("BEGIN:VEVENT\r\nUID:r\r\n{lines}\r\nSUMMARY:R\r\nEND:VEVENT")).events;
+        for start in ["DTSTART:20261201T090000Z", "DTSTART;VALUE=DATE:20261201", "DTSTART;TZID=Europe/Rome:20261201T090000", "DTSTART:99991231T235959Z", "DTSTART:00010101T000000Z", "DTSTART:+2621421231T235959Z", "DTSTART:-2621431231T000000", "DTSTART;VALUE=DATE:99991231", "DTSTART;VALUE=DATE:+2621421231"] {
+            for d in ["P99999999D", "P99999999999D", "P99999999999999999999D", "-P99999999W", "PT9223372036854775807M", "P9223372036854775807W9223372036854775807D", "PT9223372036854775807S"] {
+                for l in [format!("DURATION:{d}"), format!("BEGIN:VALARM\r\nTRIGGER:{d}\r\nEND:VALARM"), format!("BEGIN:VALARM\r\nTRIGGER:-{d}\r\nEND:VALARM"), "DTEND:99991231T235959Z".into(), "DTEND:+2621421231T235959".into()] {
+                    let e = one(&format!("{start}\r\n{l}"));
+                    assert!(e.iter().all(|e| e.alarm.is_none_or(|a| (0..=6_000_000).contains(&a))));
+                    let _ = patch_event(&format!("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:r\r\n{start}\r\n{l}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"), &IcsEvent { uid: "r".into(), date: "2026-12-02".into(), time: "10:00".into(), ..Default::default() }, "Europe/Rome");
+                }
+            }
+            for r in ["INTERVAL=9223372036854775807", "INTERVAL=99999999999999999999", "COUNT=18446744073709551615", "COUNT=99999999999999999999", "COUNT=0", "UNTIL=99991231T235959Z", "UNTIL=+2621421231T235959Z", "UNTIL=-2621431231"] {
+                for f in ["DAILY", "WEEKLY", "MONTHLY", "YEARLY"] {
+                    one(&format!("{start}\r\nDURATION:P99999999D\r\nRRULE:FREQ={f};{r}\r\nRDATE:99991231T000000Z,+2621421231T000000Z"));
+                }
+            }
+        }
+        // longer than a day, so only to look at
+        assert!(one("DTSTART:20261201T090000Z\r\nDURATION:P99999999D")[0].multi_day);
+        let raw = PLAIN.replace("SEQUENCE:2", "SEQUENCE:9223372036854775807");
+        let e = IcsEvent { uid: "a@x".into(), date: "2026-12-15".into(), time: "09:00".into(), end: "10:00".into(), title: "B".into(), ..Default::default() };
+        assert!(patch_event(&raw, &e, "UTC").is_some());
+    }
+
+    /// `raw` with "New" for a title and `time` for a start (None: the old one)
+    fn retitled(raw: &str, tz: &str, time: Option<&str>) -> String {
+        let zone: Tz = tz.parse().unwrap();
+        let mut e = parse_with(raw, d("2026-01-01"), d("2027-12-31"), &|u| u.with_timezone(&zone).naive_local()).events.remove(0);
+        e.title = "New".into();
+        e.alarm = Some(KEEP_ALARM);
+        if let Some(t) = time {
+            e.time = t.into();
+        }
+        patch_event(raw, &e, tz).unwrap()
+    }
+
+    #[test]
+    fn an_end_past_midnight_is_not_no_end() {
+        let raw = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a\r\nDTSTART:20261228T200000Z\r\nDTEND:20261228T210000Z\r\nSUMMARY:A\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let e = IcsEvent { uid: "a".into(), date: "2026-12-28".into(), time: "23:59".into(), end: "23:59".into(), title: "A".into(), alarm: Some(KEEP_ALARM), ..Default::default() };
+        let t = patch_event(raw, &e, "UTC").unwrap();
+        assert!(t.contains("DTSTART:20261228T235900Z") && t.contains("DTEND:20261229T005900Z"), "{t}");
+        // no length at all stays that
+        let zero = raw.replace("T210000Z", "T200000Z");
+        let t = patch_event(&zero, &IcsEvent { end: String::new(), ..e }, "UTC").unwrap();
+        assert!(t.contains("DTSTART:20261228T235900Z") && t.contains("DTEND:20261228T235900Z"), "{t}");
+    }
+
+    #[test]
+    fn a_new_title_changes_no_other_line() {
+        let own = |r: &str| r.replace("\r\n ", "").lines().filter(|l| !["SEQUENCE", "DTSTAMP", "LAST-MODIFIED", "SUMMARY"].iter().any(|k| l.starts_with(k))).map(String::from).collect::<Vec<_>>();
+        // a zone that lists the change of one other year only
+        let zone = "BEGIN:VTIMEZONE\r\nTZID:Europe/Rome\r\nBEGIN:DAYLIGHT\r\nDTSTART:20200329T020000\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200\r\nEND:DAYLIGHT\r\nEND:VTIMEZONE\r\n";
+        for times in [
+            "DTSTART:20261215T090000Z\r\nDTEND:20261215T090000Z",
+            "DTSTART;TZID=Europe/Rome:20261215T090000\r\nDTEND;TZID=Europe/Rome:20261215T090000",
+            "DTSTART;TZID=Europe/Rome:20261215T090000\r\nDURATION:PT0S",
+            "DTSTART;TZID=Europe/Rome:20261215T090000\r\nDURATION:PT1H30M20S",
+            "DTSTART;X-A=b;TZID=Europe/Rome:20261215T090015\r\nDTEND;TZID=America/New_York:20261215T050000",
+            "DTSTART:20261215T090000",
+            "DTEND:20261215T080000Z\r\nDTSTART:20261215T090000Z",
+            "DTSTART;VALUE=DATE:20261215\r\nDTEND;VALUE=DATE:20261215",
+            "DTSTART;VALUE=DATE:20261215",
+        ] {
+            let raw = format!("BEGIN:VCALENDAR\r\n{zone}BEGIN:VEVENT\r\nUID:u\r\nDTSTAMP:20261201T100000Z\r\nSEQUENCE:1\r\nLAST-MODIFIED:20261201T100000Z\r\n{times}\r\nSUMMARY:Old\r\nX-B:c\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+            let new = retitled(&raw, "Europe/Rome", None);
+            assert_eq!(own(&new), own(&raw), "{times}");
+            assert!(new.contains("SUMMARY:New"));
+        }
+        // with a new time: no length stays no length
+        for (times, want) in [
+            ("DTSTART:20261215T090000Z\r\nDTEND:20261215T090000Z", vec!["DTSTART;TZID=Europe/Rome:20261215T113000", "DTEND;TZID=Europe/Rome:20261215T113000"]),
+            ("DTSTART;TZID=Europe/Rome:20261215T090000\r\nDURATION:PT0S", vec!["DTSTART;TZID=Europe/Rome:20261215T113000", "DTEND;TZID=Europe/Rome:20261215T113000"]),
+            ("DTSTART:20261215T090000", vec!["DTSTART;TZID=Europe/Rome:20261215T113000"]),
+        ] {
+            let raw = format!("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:u\r\n{times}\r\nSUMMARY:Old\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+            let new = retitled(&raw, "Europe/Rome", Some("11:30"));
+            let body = new.split("BEGIN:VEVENT").nth(1).unwrap();
+            assert_eq!(body.lines().filter(|l| l.starts_with("DT") && !l.starts_with("DTSTAMP")).collect::<Vec<_>>(), want, "{times}");
+        }
+    }
+
+    #[test]
+    fn a_file_with_very_many_series() {
+        let one = |i: usize| format!("BEGIN:VEVENT\r\nUID:s{i}\r\nDTSTART:20260101T090000Z\r\nRRULE:FREQ=DAILY\r\nSUMMARY:S{i}\r\nEND:VEVENT");
+        let now = Local::now().date_naive();
+        let single = "BEGIN:VEVENT\r\nUID:one\r\nDTSTART:20010101T090000Z\r\nSUMMARY:One\r\nEND:VEVENT";
+        let c = cal(&format!("{}\r\n{single}", (0..100).map(one).collect::<Vec<_>>().join("\r\n")));
+        assert!(c.events.len() <= 10_001, "{}", c.events.len());
+        assert!(c.events.iter().any(|e| e.uid == "one"), "single events all stay");
+        // the days near today, of every series
+        if (d("2026-02-01")..d("2027-12-01")).contains(&now) {
+            assert_eq!(c.events.iter().filter(|e| e.date == now.to_string()).count(), 100);
+        }
+        assert!(c.events.is_sorted_by_key(|e| (&e.date, &e.time)));
     }
 
     #[test]

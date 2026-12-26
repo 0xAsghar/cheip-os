@@ -130,7 +130,7 @@ pub fn discover(http: &dyn Http, server: &str) -> Result<Found, DavError> {
             Ok(x) => x,
             Err(e @ (DavError::Auth | DavError::Net(_))) => return Err(e),
             Err(e) => {
-                if e == DavError::NeedsHttps || matches!(e, DavError::Status(500..)) {
+                if e == DavError::NeedsHttps || matches!(e, DavError::Status(429 | 500..)) {
                     why = e;
                 }
                 continue;
@@ -659,8 +659,10 @@ mod tests {
         let f = Fake::new(|_| Err("timed out".into()));
         assert!(matches!(discover(&f, "https://cloud.example.test/"), Err(DavError::Net(_))));
         assert_eq!(f.urls().len(), 1);
-        let f = Fake::new(|_| Ok((503, String::new())));
-        assert_eq!(discover(&f, "https://cloud.example.test/").unwrap_err(), DavError::Status(503));
+        for code in [429, 503] {
+            let f = Fake::new(move |_| Ok((code, String::new())));
+            assert_eq!(discover(&f, "https://cloud.example.test/").unwrap_err(), DavError::Status(code));
+        }
         let f = Fake::new(|_| Ok((404, String::new())));
         assert_eq!(discover(&f, "http://cloud.example.test/").unwrap_err(), DavError::NeedsHttps);
         assert!(f.urls().is_empty());

@@ -35,9 +35,15 @@ pub struct Basic {
     pub pass: String,
     /// the account's server URL: the password goes to this site only
     pub site: String,
+    /// how long the server asked to be left alone (`Retry-After`, seconds):
+    /// the last time it did
+    pub wait: std::sync::atomic::AtomicU64,
 }
 
 impl Basic {
+    pub fn new(user: String, pass: String, site: String) -> Self {
+        Basic { user, pass, site, wait: Default::default() }
+    }
     /// `Basic base64(user:pass)`
     pub fn header(&self) -> String {
         format!("Basic {}", base64(format!("{}:{}", self.user, self.pass).as_bytes()))
@@ -73,6 +79,11 @@ impl Http for Basic {
         };
         let status = r.status();
         let location = r.header("Location").unwrap_or("").to_string();
+        if matches!(status, 429 | 503) {
+            // the form with a date is rare: then as if it said nothing
+            let secs = r.header("Retry-After").and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+            self.wait.store(secs, std::sync::atomic::Ordering::Relaxed);
+        }
         let etag = r.header("ETag").unwrap_or("").to_string();
         let b = read_body(r.into_reader(), MAX_BODY).map_err(|e| e.to_string())?;
         let too_big = b.is_none();
@@ -364,6 +375,29 @@ mod tests {
     fn fixture(name: &str) -> String {
         let p = format!("{}/src/testdata/dav/{}", env!("CARGO_MANIFEST_DIR"), name);
         std::fs::read_to_string(&p).unwrap_or_else(|_| panic!("{p}"))
+    }
+
+    #[cfg(feature = "native")]
+    #[test]
+    fn a_server_that_asks_for_time() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for head in ["503 Service Unavailable\r\nRetry-After: 900", "200 OK\r\nRetry-After: 7", "429 Too Many Requests\r\nRetry-After: Fri, 01 Jan 2027 00:00:00 GMT"] {
+                let (mut c, _) = l.accept().unwrap();
+                let _ = c.read(&mut [0; 4096]);
+                write!(c, "HTTP/1.1 {head}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            }
+        });
+        let b = Basic::new("test".into(), "x".into(), url.clone());
+        let ask = || {
+            let status = b.send("GET", &url, &[], "").unwrap().status;
+            (status, b.wait.load(std::sync::atomic::Ordering::Relaxed))
+        };
+        assert_eq!(ask(), (503, 900));
+        assert_eq!(ask(), (200, 900), "only a refusal counts");
+        assert_eq!(ask(), (429, 0), "a date is as if it said nothing");
     }
 
     fn by_href<'a>(m: &'a Multi, end: &str) -> &'a Entry {
@@ -670,9 +704,9 @@ mod tests {
 
     #[test]
     fn auth_header_is_basic() {
-        let b = Basic { user: "test".into(), pass: "x".into(), site: "https://example.test/".into() };
+        let b = Basic::new("test".into(), "x".into(), "https://example.test/".into());
         assert_eq!(b.auth().as_deref(), Some("Basic dGVzdDp4"));
-        let b = Basic { user: "Aladdin".into(), pass: "open sesame".into(), site: String::new() };
+        let b = Basic::new("Aladdin".into(), "open sesame".into(), String::new());
         assert_eq!(b.auth().as_deref(), Some("Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ=="));
     }
 }

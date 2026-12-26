@@ -13,7 +13,7 @@
 
 use crate::calcache::{self, Item};
 use crate::caldav::{self, Known, RemoteCal, SyncIn};
-use crate::dav::{join, request, DavError, Http};
+use crate::dav::{join, request, DavError, Http, Resp};
 use crate::i18n::{tr, trf};
 use crate::ics::{self, IcsEvent};
 use crate::store::{Account, AccountCal, Event, Move, Pending, Store};
@@ -29,12 +29,33 @@ pub trait Desk {
     /// False when the screen went off or the Network permission was taken
     /// away: stop before the next request
     fn go_on(&self) -> bool;
+    /// False without the Calendar app or its permission: then a calendar
+    /// that is being read stops between two requests too. When only the
+    /// screen went off it is read to its end, or a big one never would be
+    fn allowed(&self) -> bool {
+        true
+    }
     /// `calcache`, for one calendar
     fn load(&self, cal: &str) -> Option<Vec<Item>>;
     fn save(&self, cal: &str, items: &[Item]) -> bool;
     fn forget(&self, cals: &[String]);
     /// The events changed: draw them again
     fn show(&self);
+}
+
+/// The server, for as long as the user lets the Calendar talk to it
+struct Allowed<'a, D: Desk>(&'a dyn Http, &'a D);
+
+impl<D: Desk> Http for Allowed<'_, D> {
+    fn send(&self, method: &str, url: &str, headers: &[(&str, &str)], body: &str) -> Result<Resp, String> {
+        if self.1.allowed() { self.0.send(method, url, headers, body) } else { Err("not allowed any more".into()) }
+    }
+    fn auth(&self) -> Option<String> {
+        self.0.auth()
+    }
+    fn site(&self) -> Option<String> {
+        self.0.site()
+    }
 }
 
 /// "delete" in `Pending::sent`
@@ -447,10 +468,13 @@ fn expand(items: &[Item], (from, to): (NaiveDate, NaiveDate), today: NaiveDate) 
     for i in items {
         let Some(raw) = &i.raw else { continue };
         v.extend(ics::parse(raw, from, to).events.into_iter().filter(|e| e.date >= a && e.date <= b).map(|e| (i.href.clone(), e)));
+        // not all in memory first: the files say how many
+        if v.len() > 4 * cap() {
+            ics::nearest(&mut v, cap(), today, |(_, e)| &e.date);
+        }
     }
     if v.len() > cap() {
-        v.sort_by_cached_key(|(_, e)| e.date.parse::<NaiveDate>().map(|d| (d - today).num_days().abs()).unwrap_or(i64::MAX));
-        v.truncate(cap());
+        ics::nearest(&mut v, cap(), today, |(_, e)| &e.date);
     }
     v
 }
@@ -470,6 +494,22 @@ pub struct Outcome {
     pub error: Option<String>,
     /// Other accounts that have something to send now
     pub more: BTreeSet<String>,
+    /// When the next automatic sync may come
+    pub next: Pause,
+}
+
+/// How a sync ended, for the next one that nobody asks for
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum Pause {
+    /// Well, or it was only cut short: as usual
+    #[default]
+    None,
+    /// Something waits though nothing failed: not at once again
+    Short,
+    /// It failed: later and later
+    Failed,
+    /// The password is wrong: not before the user did something about it
+    Password,
 }
 
 /// Why one calendar could not be brought up to date
@@ -507,15 +547,18 @@ struct Run<'a, D: Desk> {
     more: BTreeSet<String>,
     /// a change was for a calendar that is not there: list them again
     lost: bool,
-    /// calendars found missing in this very sync: a second list in it is
-    /// not a second look
-    held: Vec<String>,
+    /// when it began (Unix seconds)
+    at: i64,
+    /// something to draw again
+    news: bool,
+    /// the server did not take the password
+    refused: bool,
 }
 
 /// One account, once: the list of calendars, the queue, each calendar.
 /// `zone`: the phone's IANA zone. `at`: when it began (Unix seconds)
 pub fn run_account<D: Desk>(http: &dyn Http, desk: &D, account: &str, zone: &str, today: NaiveDate, at: i64) -> Outcome {
-    let mut r = Run { http, desk, account, zone, today, toasts: Vec::new(), touched: BTreeSet::new(), partial: false, first: None, broken: false, more: BTreeSet::new(), lost: false, held: Vec::new() };
+    let mut r = Run { http, desk, account, zone, today, toasts: Vec::new(), touched: BTreeSet::new(), partial: false, first: None, broken: false, more: BTreeSet::new(), lost: false, at, news: false, refused: false };
     let end = r.all();
     // what the server's copy won is true on the screen as well
     for cal in std::mem::take(&mut r.touched) {
@@ -526,12 +569,12 @@ pub fn run_account<D: Desk>(http: &dyn Http, desk: &D, account: &str, zone: &str
     let error = match end {
         Ok(()) => r.first,
         Err(End::Stop(e)) => Some(e),
-        Err(End::Quiet) => return Outcome { toasts: r.toasts, error: None, more: r.more },
+        Err(End::Quiet) => return Outcome { toasts: r.toasts, error: None, more: r.more, next: Pause::None },
     };
-    let e = error.clone();
-    desk.with(move |s| {
+    let (e, news) = (error.clone(), r.news || !r.toasts.is_empty());
+    let waits = desk.with(move |s| {
         // removed in the meantime: nothing to write
-        let Some(a) = s.data.accounts.iter_mut().find(|a| a.id == id) else { return };
+        let Some(a) = s.data.accounts.iter_mut().find(|a| a.id == id) else { return false };
         match e {
             Some(e) => a.error = e,
             None if partial => {}
@@ -541,9 +584,41 @@ pub fn run_account<D: Desk>(http: &dyn Http, desk: &D, account: &str, zone: &str
             }
         }
         s.save();
+        let cals: HashSet<&str> = s.data.account_cals.iter().filter(|c| c.account == id).map(|c| c.id.as_str()).collect();
+        // one that was sent already, or whose calendar is missing. A newer
+        // change has its own turn
+        s.data.pending.iter().any(|p| cals.contains(p.cal.as_str()) && p.moved.is_none() && (p.tried || p.told || s.data.account_cals.iter().any(|c| c.id == p.cal && c.missing_since != 0)))
     });
-    desk.show();
-    Outcome { toasts: r.toasts, error, more: r.more }
+    if news {
+        desk.show();
+    }
+    let next = match &error {
+        Some(_) if r.refused => Pause::Password,
+        Some(_) => Pause::Failed,
+        None if waits == Some(true) || partial => Pause::Short,
+        None => Pause::None,
+    };
+    Outcome { toasts: r.toasts, error, more: r.more, next }
+}
+
+/// `run_account`, for data nobody thought of: a panic in it is an error of
+/// this account, and the others go on
+pub fn run_guarded<D: Desk>(http: &dyn Http, desk: &D, account: &str, zone: &str, today: NaiveDate, at: i64) -> Outcome {
+    // nothing is shared with the part that stopped: the store changes in
+    // whole steps, on another thread
+    let run = std::panic::AssertUnwindSafe(|| run_account(http, desk, account, zone, today, at));
+    std::panic::catch_unwind(run).unwrap_or_else(|_| {
+        let (id, text) = (account.to_string(), tr("Something in this account could not be read"));
+        let e = text.clone();
+        desk.with(move |s| {
+            if let Some(a) = s.data.accounts.iter_mut().find(|a| a.id == id) {
+                a.error = e;
+                s.save();
+            }
+        });
+        desk.show();
+        Outcome { error: Some(text), next: Pause::Failed, ..Default::default() }
+    })
 }
 
 impl<D: Desk> Run<'_, D> {
@@ -566,6 +641,7 @@ impl<D: Desk> Run<'_, D> {
             _ => false,
         };
         self.broken |= cut;
+        self.refused |= e == DavError::Auth;
         // here it is a calendar or an event, not the address of the account
         let text = if e == DavError::NotFound { tr("The server did not answer") } else { error_text(&e) };
         if stop {
@@ -595,7 +671,7 @@ impl<D: Desk> Run<'_, D> {
             self.list_calendars()?;
         }
         let id = self.account.to_string();
-        let cals: Vec<(String, bool)> = self.with(move |s| s.data.account_cals.iter().filter(|c| c.account == id && !c.missing).map(|c| (c.id.clone(), c.shown)).collect())?;
+        let cals: Vec<(String, bool)> = self.with(move |s| s.data.account_cals.iter().filter(|c| c.account == id && c.missing_since == 0).map(|c| (c.id.clone(), c.shown)).collect())?;
         for (cal, shown) in cals {
             if !shown && !self.touched.contains(&cal) {
                 continue;
@@ -619,7 +695,9 @@ impl<D: Desk> Run<'_, D> {
     fn send_queue(&mut self) -> Result<(), End> {
         let back = self.with(|s| {
             let n = undo_lost_moves(s);
-            s.save();
+            if !n.is_empty() {
+                s.save();
+            }
             n
         })?;
         self.tell(back);
@@ -627,7 +705,7 @@ impl<D: Desk> Run<'_, D> {
         loop {
             let (id, not) = (self.account.to_string(), had.clone());
             let next = self.with(move |s| {
-                let cals: HashSet<&str> = s.data.account_cals.iter().filter(|c| c.account == id && !c.missing).map(|c| c.id.as_str()).collect();
+                let cals: HashSet<&str> = s.data.account_cals.iter().filter(|c| c.account == id && c.missing_since == 0).map(|c| c.id.as_str()).collect();
                 // half a move waits for the other half
                 let free = s.data.pending.iter().filter(|p| p.moved.is_none() && !not.contains(&p.seq) && cals.contains(p.cal.as_str()));
                 free.min_by_key(|p| p.seq).map(|p| (p.seq, p.cal.clone()))
@@ -826,6 +904,7 @@ impl<D: Desk> Run<'_, D> {
             Ok(x) => x,
             // without any calendar this is what the user has to know
             Err(e) if !any => {
+                self.refused |= e == DavError::Auth;
                 self.first.get_or_insert(error_text(&e));
                 return Ok(false);
             }
@@ -836,20 +915,24 @@ impl<D: Desk> Run<'_, D> {
             self.first.get_or_insert(tr("The server lists no calendars for this account"));
             return Ok(false);
         }
-        let (id, held) = (self.account.to_string(), self.held.clone());
-        let (stale, told, held) = self.with(move |s| {
+        let (id, at) = (self.account.to_string(), self.at);
+        let (stale, told, held, new) = self.with(move |s| {
+            let was = (s.data.accounts.clone(), s.data.account_cals.clone(), s.data.pending.len());
             if let (Some((principal, home)), Some(a)) = (places, s.data.accounts.iter_mut().find(|a| a.id == id)) {
                 (a.principal, a.home) = (principal, home);
             }
-            let told = keep_waiting(s, &id, &list, &held);
+            let told = keep_waiting(s, &id, &list, at);
             let stale = s.set_account_cals(&id, &list);
-            s.save();
-            let held: Vec<String> = s.data.account_cals.iter().filter(|c| c.account == id && c.missing).map(|c| c.id.clone()).collect();
-            (stale, told, held)
+            let new = (&was.0, &was.1, was.2) != (&s.data.accounts, &s.data.account_cals, s.data.pending.len());
+            if new {
+                s.save();
+            }
+            let held = s.data.account_cals.iter().any(|c| c.account == id && c.missing_since != 0);
+            (stale, told, held, new)
         })?;
         // not a good sync: something still waits
-        self.partial |= !held.is_empty();
-        self.held = held;
+        self.partial |= held;
+        self.news |= new;
         self.tell(told);
         if !stale.is_empty() {
             self.desk.forget(&stale);
@@ -892,17 +975,36 @@ impl<D: Desk> Run<'_, D> {
         let (from, to) = self.window();
         let today = self.today.to_string();
         let mut ask = SyncIn { cal: &cal.href, ctag: &cal.ctag, sync_token: &cal.sync_token, known: &known, from, to, daily: cal.last_daily != today };
-        let mut out = caldav::sync(self.http, &ask);
+        let http = Allowed(self.http, self.desk);
+        let mut out = caldav::sync(&http, &ask);
         if out.as_ref().is_err_and(|e| *e == DavError::TooBig) && !ask.daily {
             // too many changes for one answer: the window instead, once
             ask.daily = true;
-            out = caldav::sync(self.http, &ask);
+            out = caldav::sync(&http, &ask);
         }
         let daily = ask.daily;
         let out = match out {
             Ok(o) => o,
+            // nothing was kept of it: it comes with the next one
+            Err(_) if !self.desk.allowed() => return Err(End::Quiet),
             Err(e) => return Ok(Err(Fail::Server(e))),
         };
+        // nothing new, for the same day and zone: what the phone shows is
+        // right, and only the token may be another
+        if out.unchanged && !daily && cal.zone == self.zone && !self.touched.contains(id) {
+            if (&out.ctag, &out.sync_token) != (&cal.ctag, &cal.sync_token) {
+                self.with(move |s| {
+                    if !same_state(s, &cal) {
+                        return;
+                    }
+                    if let Some(c) = s.data.account_cals.iter_mut().find(|c| c.id == cal.id) {
+                        (c.ctag, c.sync_token) = (out.ctag, out.sync_token);
+                        s.save();
+                    }
+                })?;
+            }
+            return Ok(Ok(()));
+        }
         calcache::apply(&mut items, &out);
         // erased or removed in the meantime: its data must not come back
         let start = cal.clone();
@@ -917,6 +1019,7 @@ impl<D: Desk> Run<'_, D> {
         }
         let events = expand(&items, (from, to), self.today);
         drop(items);
+        let zone = self.zone.to_string();
         let kept = self.with(move |s| {
             if !same_state(s, &cal) {
                 return false;
@@ -925,6 +1028,7 @@ impl<D: Desk> Run<'_, D> {
             if let Some(c) = s.data.account_cals.iter_mut().find(|c| c.id == cal.id) {
                 c.ctag = out.ctag;
                 c.sync_token = out.sync_token;
+                c.zone = zone;
                 if daily && out.complete {
                     c.last_daily = today;
                 }
@@ -974,20 +1078,26 @@ fn undo_lost_moves(s: &mut Store) -> Vec<Next> {
     back
 }
 
-/// What waits for calendars the server no longer lists. The first time it
-/// is held (`AccountCal::missing`): one list can be wrong. The second time
-/// the events stay, as the phone's own, or go back to where they were moved
-/// from. `held`: found missing in this same sync, not to be counted twice
-fn keep_waiting(s: &mut Store, account: &str, list: &[RemoteCal], held: &[String]) -> Vec<Next> {
+/// A second list without a calendar says it is gone only this many seconds
+/// after the first: a fault of the server can last a while
+const MISSING: i64 = 300;
+
+/// What waits for calendars the server no longer lists. At first it is held
+/// (`AccountCal::missing_since`): one list can be wrong. When a later one
+/// says the same, the events stay, as the phone's own, or go back to where
+/// they were moved from. `at`: now
+fn keep_waiting(s: &mut Store, account: &str, list: &[RemoteCal], at: i64) -> Vec<Next> {
     if list.is_empty() {
         return Vec::new();
     }
     let mut gone: Vec<String> = Vec::new();
     for c in s.data.account_cals.iter_mut().filter(|c| c.account == account && !list.iter().any(|r| r.href == c.href)) {
-        let first = !c.missing || held.contains(&c.id);
-        c.missing = first && s.data.pending.iter().any(|p| p.cal == c.id);
-        if !c.missing {
+        if !s.data.pending.iter().any(|p| p.cal == c.id) || (c.missing_since != 0 && at - c.missing_since >= MISSING) {
+            c.missing_since = 0;
             gone.push(c.id.clone());
+        } else if c.missing_since == 0 || at < c.missing_since {
+            // never 0: that is "there"
+            c.missing_since = at.max(1);
         }
     }
     let left = |s: &Store, p: &Pending| say(trf("“%1” could not be removed from %2: that calendar is no longer on the server.", &[&p.title, &cal_name(s, &p.cal)]));
@@ -1189,7 +1299,7 @@ fn work_out(e: &Event, base: Option<&(String, String)>, ch: &Change, to: Option<
         if !cal.is_empty() {
             let to = to.filter(|c| c.id == *cal)?;
             n.uid = ics::new_uid();
-            if n.end.is_empty() {
+            if ours && n.end.is_empty() {
                 n.end = hm(&n.time).map(|t| later(t, 60)).unwrap_or_default();
             }
             n.href = new_href(to, &n.uid);
@@ -1495,6 +1605,13 @@ mod tests {
         /// runs when a calendar's file is written
         saving: RefCell<Option<Box<dyn Fn(&Phone)>>>,
         zone: RefCell<String>,
+        /// the clock; a sync comes some minutes after the last
+        now: Cell<i64>,
+        /// the Calendar was removed
+        gone: Cell<bool>,
+        /// files written, lists drawn
+        writes: Cell<usize>,
+        shows: Cell<usize>,
     }
 
     impl Desk for Phone {
@@ -1503,7 +1620,10 @@ mod tests {
         }
         fn go_on(&self) -> bool {
             self.left.set(self.left.get() - 1);
-            self.left.get() >= 0
+            self.left.get() >= 0 && !self.gone.get()
+        }
+        fn allowed(&self) -> bool {
+            !self.gone.get()
         }
         fn load(&self, cal: &str) -> Option<Vec<Item>> {
             self.files.borrow().get(cal).cloned()
@@ -1513,6 +1633,7 @@ mod tests {
                 return false;
             }
             self.files.borrow_mut().insert(cal.into(), items.to_vec());
+            self.writes.set(self.writes.get() + 1);
             let f = self.saving.borrow_mut().take();
             if let Some(f) = f {
                 f(self);
@@ -1522,14 +1643,16 @@ mod tests {
         fn forget(&self, cals: &[String]) {
             self.files.borrow_mut().retain(|k, _| !cals.contains(k));
         }
-        fn show(&self) {}
+        fn show(&self) {
+            self.shows.set(self.shows.get() + 1);
+        }
     }
 
     impl Phone {
         fn with_store(mut s: Store) -> Phone {
             s.add_account(Account { kind: "caldav".into(), user: "ada".into(), server: "https://dav.example.test/".into(), home: HOME.into(), cal: true, ..Default::default() });
             let _ = s.set_account_cals("a1", &[RemoteCal { href: URL.into(), name: "Work".into(), writable: true, ..Default::default() }]);
-            Phone { store: RefCell::new(s), files: Default::default(), full: Cell::new(false), left: Cell::new(1000), saving: RefCell::new(None), zone: RefCell::new(ZONE.into()) }
+            Phone { store: RefCell::new(s), files: Default::default(), full: Cell::new(false), left: Cell::new(1000), saving: RefCell::new(None), zone: RefCell::new(ZONE.into()), now: Cell::new(0), gone: Cell::new(false), writes: Cell::new(0), shows: Cell::new(0) }
         }
         fn new() -> Phone {
             Self::with_store(Store::memory(Data::default()))
@@ -1539,7 +1662,8 @@ mod tests {
         }
         fn sync_as(&self, http: &Server, account: &str) -> Outcome {
             http.calls.borrow_mut().clear();
-            run_account(http, self, account, ZONE, today(), 1000)
+            self.now.set(self.now.get() + 1000);
+            run_account(http, self, account, ZONE, today(), self.now.get())
         }
         fn event(&self, title: &str) -> Event {
             self.store.borrow().data.events.iter().find(|e| e.title == title).unwrap_or_else(|| panic!("no {title}: {:?}", self.titles())).clone()
@@ -1725,7 +1849,7 @@ mod tests {
         // the right password again: all goes up, the error goes
         p.sync(&h);
         settled(&p, &h, &["B", "New"]);
-        assert_eq!((p.account().error.as_str(), p.account().last_sync), ("", 1000));
+        assert_eq!((p.account().error.as_str(), p.account().last_sync), ("", p.now.get()));
     }
 
     // ---- the queue ----
@@ -3147,6 +3271,136 @@ mod tests {
         assert!(p.queue().is_empty());
     }
 
+    // ---- nothing new ----
+
+    #[test]
+    fn nothing_new_is_no_work() {
+        let (p, h) = synced();
+        h.set("b", &text("b", "B", OLD));
+        h.cals.borrow_mut().extend(["work", "home"]);
+        for _ in 0..2 {
+            p.sync(&h);
+        }
+        let did = |f: &dyn Fn()| {
+            let saves = p.store.borrow().saves.get();
+            (p.writes.set(0), p.shows.set(0));
+            f();
+            (p.store.borrow().saves.get() - saves, p.writes.get(), p.shows.get())
+        };
+        assert_eq!(did(&|| assert!(p.sync(&h).error.is_none())), (1, 0, 0), "only when it was");
+        assert!(p.account().last_sync > 1000);
+        // the new token alone
+        h.log.borrow_mut().push("/other/x.ics".into());
+        let token = p.cal().sync_token;
+        let (saves, writes, shows) = did(&|| assert!(p.sync(&h).error.is_none()));
+        assert_ne!(p.cal().sync_token, token);
+        assert!(saves <= 3 && (writes, shows) == (0, 0), "{saves} {writes} {shows}");
+        // another zone, another day: the times and the window are others
+        let again = |zone: &str, day: &str| did(&|| assert!(run_account(&h, &p, "a1", zone, day.parse().unwrap(), 9000).error.is_none())).2;
+        assert!(again("Europe/Rome", "2026-12-26") > 0);
+        assert_eq!(again("Europe/Rome", "2026-12-26"), 0);
+        assert!(again("Europe/Rome", "2026-12-27") > 0);
+        assert_eq!(again("Europe/Rome", "2026-12-27"), 0);
+    }
+
+    #[test]
+    fn removed_while_a_calendar_is_read() {
+        /// the Calendar goes with the first REPORT
+        struct Goes<'a>(&'a dyn Http, &'a Phone);
+        impl Http for Goes<'_> {
+            fn send(&self, method: &str, url: &str, headers: &[(&str, &str)], body: &str) -> Result<Resp, String> {
+                let r = self.0.send(method, url, headers, body);
+                self.1.gone.set(self.1.gone.get() || method == "REPORT");
+                r
+            }
+        }
+        let (p, h) = synced();
+        h.set("b", &text("b", "B", OLD));
+        let (before, token) = (h.kinds().len(), p.cal().sync_token);
+        let o = run_account(&Goes(&h, &p), &p, "a1", ZONE, today(), 9000);
+        assert_eq!(h.kinds()[before..], ["list", "delta"], "not what is new");
+        assert_eq!((o.error, o.next, p.account().error, p.cal().sync_token), (None, Pause::None, String::new(), token));
+        // there again
+        p.gone.set(false);
+        p.sync(&h);
+        assert_eq!(p.event("B").title, "B");
+    }
+
+    #[test]
+    fn a_panic_stops_one_account_only() {
+        struct Bad;
+        impl Http for Bad {
+            fn send(&self, _: &str, _: &str, _: &[(&str, &str)], _: &str) -> Result<Resp, String> {
+                panic!("nobody thought of this")
+            }
+        }
+        let (p, h) = two_accounts();
+        p.rename("A", "A2");
+        let o = run_guarded(&Bad, &p, "a1", ZONE, today(), 9000);
+        assert_eq!((o.error.as_deref(), o.next), (Some("Something in this account could not be read"), Pause::Failed));
+        assert_eq!(p.account().error, "Something in this account could not be read");
+        assert_eq!(p.queue().len(), 1, "the change still waits");
+        assert_eq!(run_guarded(&h, &p, "a2", ZONE, today(), 9000).error, None);
+        assert_eq!(run_guarded(&h, &p, "a1", ZONE, today(), 9000).error, None);
+        settled(&p, &h, &["A2"]);
+    }
+
+    #[test]
+    fn what_the_next_sync_waits_for() {
+        for (fault, next) in [(Fault::Status(401), Pause::Password), (Fault::Status(503), Pause::Failed), (Fault::Status(429), Pause::Failed), (Fault::Status(500), Pause::Failed), (Fault::Down, Pause::Failed), (Fault::Lost, Pause::Failed), (Fault::None, Pause::None)] {
+            let (p, h) = synced();
+            h.fail("list", fault);
+            assert_eq!(p.sync(&h).next, next);
+        }
+        // the queue and the calendars say it too
+        let (p, h) = synced();
+        h.fail("delta", Fault::Status(401));
+        assert_eq!(p.sync(&h).next, Pause::Password);
+        p.rename("A", "A2");
+        h.fail("put", Fault::Status(401));
+        assert_eq!(p.sync(&h).next, Pause::Password);
+        assert_eq!(p.sync(&h).next, Pause::None);
+        // a calendar that is missing, a new event the server does not take yet
+        let (p, h) = three_waiting();
+        h.lists.borrow_mut().push_back(vec!["home"]);
+        assert_eq!(p.sync(&h).next, Pause::Short);
+        let (p, h) = synced();
+        p.add("New");
+        h.fail("put", Fault::Status(412));
+        h.fail("put", Fault::Status(412));
+        assert_eq!(p.sync(&h).next, Pause::Short);
+        // the screen went off
+        p.left.set(2);
+        assert_eq!(p.sync(&h).next, Pause::None);
+    }
+
+    #[test]
+    fn a_second_look_comes_later() {
+        let (p, h) = three_waiting();
+        *h.cals.borrow_mut() = vec!["home"];
+        let at = |t: i64| run_account(&h, &p, "a1", ZONE, today(), t).toasts.len();
+        assert_eq!(at(10_000), 0);
+        assert_eq!(at(10_060), 0, "one fault of the server can last a minute");
+        assert_eq!(at(10_299), 0);
+        // the clock was set back: from there again
+        assert_eq!(at(500), 0);
+        assert_eq!(at(700), 0);
+        assert_eq!(p.queue().len(), 3);
+        assert_eq!(at(800), 3);
+    }
+
+    #[test]
+    fn an_event_with_no_length_moves_as_it_is() {
+        let (p, h) = two_calendars();
+        h.set("z", &text("z", "Z", OLD).replace("DTEND:20261228T100000", "DTEND:20261228T090000"));
+        p.sync(&h);
+        assert_eq!(p.event("Z").end, "");
+        move_to(&p, "Z", HOME_CAL);
+        assert_eq!(p.event("Z").end, "", "the copy has none either");
+        p.sync(&h);
+        assert_eq!(p.event("Z").end, "");
+    }
+
     // ---- calendars missing from a list ----
 
     /// The shell starts again: the store as it is on the card
@@ -3493,8 +3747,8 @@ mod tests {
             return;
         };
         let site = server_url(&url);
-        let bad = crate::dav::Basic { user: user.clone(), pass: format!("{pass}x"), site: site.clone() };
-        let http = crate::dav::Basic { user, pass, site: site.clone() };
+        let bad = crate::dav::Basic::new(user.clone(), format!("{pass}x"), site.clone());
+        let http = crate::dav::Basic::new(user, pass, site.clone());
         // the other device
         let dev = |method: &str, at: &str, body: &str| {
             let auth = http.header();
@@ -3530,7 +3784,8 @@ mod tests {
         let id = p.store.borrow().data.account_cals.iter().find(|c| c.shown).expect("the new calendar is listed").id.clone();
         let cut = Cut(&http, Cell::new(""));
         let sync = || {
-            let o = run_account(&cut, &p, "a1", &zone, today(), 1000);
+            p.now.set(p.now.get() + 1000);
+            let o = run_account(&cut, &p, "a1", &zone, today(), p.now.get());
             (o.toasts, o.error)
         };
         let fine = (Vec::new(), None);

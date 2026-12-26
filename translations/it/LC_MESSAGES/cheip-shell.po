@@ -4026,67 +4026,71 @@ msgstr "Il microfono non ha registrato niente"
 msgid "Hold the microphone to record, let go to send"
 msgstr "Tieni premuto il microfono per registrare, lascia per inviare"
 
-#: shell/src/calsync.rs:50
+#: shell/src/calsync.rs:71
 msgid "Wrong username or password"
 msgstr "Nome utente o password errati"
 
-#: shell/src/calsync.rs:51 shell/src/ctl_accounts.rs:90
+#: shell/src/calsync.rs:72 shell/src/ctl_accounts.rs:90
 msgid "This server needs https://"
 msgstr "Questo server richiede https://"
 
-#: shell/src/calsync.rs:52 shell/src/ctl_accounts.rs:343
+#: shell/src/calsync.rs:73 shell/src/ctl_accounts.rs:351
 msgid "No calendars found at this address"
 msgstr "Nessun calendario a questo indirizzo"
 
-#: shell/src/calsync.rs:53
+#: shell/src/calsync.rs:74
 msgid "The server is full"
 msgstr "Il server è pieno"
 
-#: shell/src/calsync.rs:55
+#: shell/src/calsync.rs:76
 msgid "No network"
 msgstr "Nessuna rete"
 
-#: shell/src/calsync.rs:56 shell/src/calsync.rs:570
+#: shell/src/calsync.rs:77 shell/src/calsync.rs:646
 msgid "The server did not answer"
 msgstr "Il server non ha risposto"
 
-#: shell/src/calsync.rs:277 shell/src/calsync.rs:387
+#: shell/src/calsync.rs:298 shell/src/calsync.rs:408
 msgid "“%1” could not be changed on the server."
 msgstr "Non è stato possibile modificare “%1” sul server."
 
-#: shell/src/calsync.rs:281
+#: shell/src/calsync.rs:302
 msgid "“%1” could not be saved to %2. It is kept on this phone."
 msgstr "Non è stato possibile salvare “%1” in %2. Resta su questo telefono."
 
-#: shell/src/calsync.rs:290
+#: shell/src/calsync.rs:311
 msgid "“%1” could not be moved to %2. It is back in %3."
 msgstr "Non è stato possibile spostare “%1” in %2. È tornato in %3."
 
-#: shell/src/calsync.rs:374 shell/src/calsync.rs:399
+#: shell/src/calsync.rs:395 shell/src/calsync.rs:420
 msgid "The server does not take “%1” yet. It is kept on this phone and tried again."
 msgstr "Il server non accetta ancora “%1”. Resta su questo telefono e si riproverà."
 
-#: shell/src/calsync.rs:382 shell/src/ctl_caldav.rs:642
+#: shell/src/calsync.rs:403 shell/src/ctl_caldav.rs:783
 msgid "“%1” was deleted on the server."
 msgstr "“%1” è stato eliminato sul server."
 
-#: shell/src/calsync.rs:399
+#: shell/src/calsync.rs:420
 msgid "The server does not delete “%1” yet. It is tried again."
 msgstr "Il server non elimina ancora “%1”. Si riproverà."
 
-#: shell/src/calsync.rs:609
+#: shell/src/calsync.rs:611
+msgid "Something in this account could not be read"
+msgstr "Qualcosa in questo account non si può leggere"
+
+#: shell/src/calsync.rs:685
 msgid "The calendar could not be saved on the phone"
 msgstr "Non è stato possibile salvare il calendario sul telefono"
 
-#: shell/src/calsync.rs:836
+#: shell/src/calsync.rs:915
 msgid "The server lists no calendars for this account"
 msgstr "Il server non elenca nessun calendario per questo account"
 
-#: shell/src/calsync.rs:993
+#: shell/src/calsync.rs:1103
 msgid "“%1” could not be removed from %2: that calendar is no longer on the server."
 msgstr "“%1” non è stato rimosso da %2: quel calendario non è più sul server."
 
-#: shell/src/calsync.rs:1009
+#: shell/src/calsync.rs:1119
 msgid "The calendar of “%1” is no longer on the server. The event is kept on this phone."
 msgstr "Il calendario di “%1” non è più sul server. L'evento resta su questo telefono."
 
@@ -4125,6 +4129,14 @@ msgstr "Installazione non riuscita, riprova"
 #: shell/src/controller.rs:3274
 msgid "Tap Check to look for updates"
 msgstr "Tocca Controlla per cercare aggiornamenti"
+
+#: shell/src/controller.rs:4159
+msgid "An account's calendar shows only the last 90 days. The event is kept on this phone"
+msgstr "Il calendario di un account mostra solo gli ultimi 90 giorni. L'evento resta su questo telefono"
+
+#: shell/src/controller.rs:4159
+msgid "This calendar cannot be changed any more. The event is kept on this phone"
+msgstr "Questo calendario non si può più modificare. L'evento resta su questo telefono"
 
 #: shell/src/controller.rs:772
 msgid "Couldn't take a screenshot"
@@ -4170,21 +4182,17 @@ msgstr "Scarico Android, circa 600 MB. Lo segui nelle notifiche"
 msgid "Starting Android"
 msgstr "Avvio Android"
 
-#: shell/src/controller.rs:3760
+#: shell/src/controller.rs:3761
 msgid "Three at most: take one off first"
 msgstr "Al massimo tre: prima togline una"
 
-#: shell/src/controller.rs:3812
+#: shell/src/controller.rs:3813
 msgid "Add the app from the Store first"
 msgstr "Prima aggiungi l'app dallo Store"
 
-#: shell/src/controller.rs:4138
+#: shell/src/controller.rs:4139
 msgid "Give the event a title"
 msgstr "Dai un titolo all'evento"
-
-#: shell/src/controller.rs:4155
-msgid "This calendar cannot be changed any more. The event is kept on this phone"
-msgstr "Questo calendario non si può più modificare. L'evento resta su questo telefono"
 
 #: shell/src/controller.rs:325 shell/src/ctl_settings.rs:674
 msgid "Bluetooth"
@@ -4238,7 +4246,7 @@ msgstr "Scrivi l'indirizzo del server, per esempio cloud.example.org"
 msgid "Write your email or username"
 msgstr "Scrivi l'email o il nome utente"
 
-#: shell/src/ctl_accounts.rs:118 shell/src/ctl_accounts.rs:382
+#: shell/src/ctl_accounts.rs:118 shell/src/ctl_accounts.rs:390
 msgid "Write the password"
 msgstr "Scrivi la password"
 
@@ -4246,71 +4254,75 @@ msgstr "Scrivi la password"
 msgid "This account is already here"
 msgstr "Questo account c'è già"
 
-#: shell/src/ctl_accounts.rs:188
+#: shell/src/ctl_accounts.rs:184
+msgid "Calendar is not installed"
+msgstr "Calendario non è installato"
+
+#: shell/src/ctl_accounts.rs:196
 msgid "Not synced yet"
 msgstr "Non ancora sincronizzato"
 
-#: shell/src/ctl_accounts.rs:190
+#: shell/src/ctl_accounts.rs:198
 msgid "Last sync: %1"
 msgstr "Ultima sincronizzazione: %1"
 
-#: shell/src/ctl_accounts.rs:204
+#: shell/src/ctl_accounts.rs:212
 msgid "Its events leave this phone. Nothing is deleted on the server."
 msgstr "I suoi eventi vengono tolti da questo telefono. Dal server non viene eliminato niente."
 
-#: shell/src/ctl_accounts.rs:207
+#: shell/src/ctl_accounts.rs:215
 msgid "1 change made on this phone was not sent yet. It will be lost."
 msgstr "1 modifica fatta su questo telefono non è ancora stata inviata. Andrà persa."
 
-#: shell/src/ctl_accounts.rs:208
+#: shell/src/ctl_accounts.rs:216
 msgid "%1 changes made on this phone were not sent yet. They will be lost."
 msgstr "%1 modifiche fatte su questo telefono non sono ancora state inviate. Andranno perse."
 
-#: shell/src/ctl_accounts.rs:213
+#: shell/src/ctl_accounts.rs:221
 msgid "Remove %1?"
 msgstr "Rimuovere %1?"
 
-#: shell/src/ctl_accounts.rs:219
+#: shell/src/ctl_accounts.rs:227
 msgid "%1 events were not on the server yet. They are back where they were."
 msgstr "%1 eventi non erano ancora sul server. Sono tornati dov'erano."
 
-#: shell/src/ctl_accounts.rs:224
+#: shell/src/ctl_accounts.rs:232
 msgid "“%1” was not moved yet. It is back in %2."
 msgstr "“%1” non era ancora stato spostato. È tornato in %2."
 
-#: shell/src/ctl_accounts.rs:225
+#: shell/src/ctl_accounts.rs:233
 msgid "“%1” was not on the server yet. It is kept on this phone."
 msgstr "“%1” non era ancora sul server. Resta su questo telefono."
 
-#: shell/src/ctl_accounts.rs:347
+#: shell/src/ctl_accounts.rs:355
 msgid "The account could not be added. Try again"
 msgstr "Non è stato possibile aggiungere l'account. Riprova"
 
-#: shell/src/ctl_accounts.rs:406
+#: shell/src/ctl_accounts.rs:414
 msgid "The password could not be saved. The old one is still in use"
 msgstr "Non è stato possibile salvare la password. Resta in uso quella vecchia"
 
-#: shell/src/ctl_accounts.rs:418
+#: shell/src/ctl_accounts.rs:426
 msgid "Password changed"
 msgstr "Password cambiata"
 
-#: shell/src/ctl_accounts.rs:428
+#: shell/src/ctl_accounts.rs:437
 msgid "The password could not be saved, so the account was not added"
 msgstr "Non è stato possibile salvare la password, quindi l'account non è stato aggiunto"
 
-#: shell/src/ctl_accounts.rs:435
+#: shell/src/ctl_accounts.rs:444
 msgid "Saved passwords are locked. Lock the phone, unlock it and try again"
 msgstr "Le password salvate sono bloccate. Blocca il telefono, sbloccalo e riprova"
 
-#: shell/src/ctl_accounts.rs:455
+#: shell/src/ctl_accounts.rs:464
 msgid "Account removed"
 msgstr "Account rimosso"
 
-#: shell/src/ctl_accounts.rs:457
+#: shell/src/ctl_accounts.rs:466
 msgid "Its password could not be erased from this phone"
 msgstr "Non è stato possibile cancellare la sua password da questo telefono"
 
-#: shell/src/ctl_accounts.rs:467
+#: shell/src/ctl_accounts.rs:476
 msgid "Use an app password"
 msgstr "Usa una password specifica per le app"
 
@@ -4482,31 +4494,39 @@ msgstr "Calendario rimosso"
 msgid "Pick an .ics file"
 msgstr "Scegli un file .ics"
 
-#: shell/src/ctl_caldav.rs:92
+#: shell/src/ctl_caldav.rs:165
 msgid "Enter the password again: Settings > Accounts > Change password"
 msgstr "Scrivi di nuovo la password: Impostazioni > Account > Cambia password"
 
-#: shell/src/ctl_caldav.rs:364
+#: shell/src/ctl_caldav.rs:467
 msgid "Calendar is not installed. Get it again from the Store"
 msgstr "Calendario non è installato. Puoi reinstallarlo dallo Store"
 
-#: shell/src/ctl_caldav.rs:615
+#: shell/src/ctl_caldav.rs:637
+msgid "“%1” is too old for an account's calendar: only the last %2 days are shown. Nothing was changed."
+msgstr "“%1” è troppo vecchio per il calendario di un account: si vedono solo gli ultimi %2 giorni. Non è cambiato nulla."
+
+#: shell/src/ctl_caldav.rs:638
+msgid "“%1” goes to the server. This phone shows it from %2 days before."
+msgstr "“%1” va sul server. Questo telefono lo mostra da %2 giorni prima."
+
+#: shell/src/ctl_caldav.rs:753
 msgid "This event is no longer there"
 msgstr "Questo evento non esiste più"
 
-#: shell/src/ctl_caldav.rs:638
+#: shell/src/ctl_caldav.rs:776
 msgid "“%1” can no longer be changed on this phone."
 msgstr "“%1” non si può più modificare su questo telefono."
 
-#: shell/src/ctl_caldav.rs:640
+#: shell/src/ctl_caldav.rs:781
 msgid "“%1” was changed on the server. The server copy is kept."
 msgstr "“%1” è stato modificato sul server. Resta la versione del server."
 
-#: shell/src/ctl_caldav.rs:654
+#: shell/src/ctl_caldav.rs:795
 msgid "This event could not be changed. Update your calendars and try again"
 msgstr "Non è stato possibile modificare l'evento. Aggiorna i calendari e riprova"
 
-#: shell/src/ctl_caldav.rs:728
+#: shell/src/ctl_caldav.rs:869
 msgid "Event deleted"
 msgstr "Evento eliminato"
 

@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Mutex, MutexGuard};
 
 use crate::calcache::Item;
-use crate::calsync::{self, Applied, Change, Desk};
+use crate::calsync::{self, Applied, Change, Desk, Pause};
 use crate::caldav::Found;
 use crate::controller::{self, Shared, REMIND_MINUTES};
 use crate::dav::DavError;
@@ -28,10 +28,10 @@ const WAIT_MS: u64 = 3000;
 
 static BUSY: AtomicBool = AtomicBool::new(false);
 /// A sync could not run, or was cut short: the screen was off, the vault
-/// locked or the permission missing. True at first: a change may wait from
-/// before the shell started
+/// locked or the permission missing. `catch_up` looks at once when that is
+/// over. True at first: a change may wait from before the shell started
 static LATER: AtomicBool = AtomicBool::new(true);
-static TURNS: Mutex<Turns> = Mutex::new(Turns { now: BTreeSet::new(), again: BTreeMap::new(), held: BTreeSet::new() });
+static TURNS: Mutex<Turns> = Mutex::new(Turns { now: BTreeSet::new(), again: BTreeMap::new(), held: BTreeSet::new(), cut: BTreeSet::new(), brakes: BTreeMap::new() });
 
 /// Which accounts sync now, and which come after
 #[derive(Default)]
@@ -42,6 +42,43 @@ struct Turns {
     again: BTreeMap<String, bool>,
     /// just added: not before their calendars' old files are gone
     held: BTreeSet<String>,
+    /// theirs did not run, or not to the end: they are the first to come
+    cut: BTreeSet<String>,
+    /// not by themselves before this
+    brakes: BTreeMap<String, Brake>,
+}
+
+/// Holds back an account's next automatic sync after one that did not go
+/// well. A sync the user asks for always goes
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Brake {
+    why: Pause,
+    /// failures in a row
+    fails: u32,
+    /// `clock` seconds
+    until: u64,
+}
+
+/// The first wait after a failure, doubled each time, up to the longest
+const WAIT_FIRST: u64 = 300;
+const WAIT_MOST: u64 = 3600;
+/// More than this a server cannot ask for
+const WAIT_ASKED: u64 = 6 * 3600;
+
+/// What starts a sync
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum By {
+    /// "Sync now", "Refresh"
+    User,
+    /// something was just changed on the phone
+    Change,
+    Itself,
+}
+
+/// Seconds since the shell started: a clock that is set changes nothing
+fn clock() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_secs()
 }
 
 impl Turns {
@@ -60,13 +97,49 @@ impl Turns {
     fn has(&self, id: &str) -> bool {
         self.now.contains(id) || self.again.contains_key(id) || self.held.contains(id)
     }
+    /// How a sync of `id` ended. `asked`: seconds the server wants to be
+    /// left alone, 0 when it did not say
+    fn ended(&mut self, id: &str, how: Pause, asked: u64, now: u64) {
+        let fails = self.brakes.get(id).map_or(0, |b| b.fails);
+        let (fails, wait) = match how {
+            Pause::None => {
+                self.brakes.remove(id);
+                return;
+            }
+            Pause::Short => (0, WAIT_FIRST),
+            Pause::Failed => (fails + 1, (WAIT_FIRST << fails.min(8)).min(WAIT_MOST).max(asked.min(WAIT_ASKED))),
+            Pause::Password => (fails + 1, 0),
+        };
+        self.brakes.insert(id.into(), Brake { why: how, fails, until: now + wait });
+    }
+    /// May it sync now?
+    fn may(&self, id: &str, by: By, now: u64) -> bool {
+        let Some(b) = self.brakes.get(id).filter(|_| by != By::User) else { return true };
+        match b.why {
+            Pause::None => true,
+            Pause::Short => by == By::Change || now >= b.until,
+            Pause::Failed => now >= b.until,
+            Pause::Password => false,
+        }
+    }
+    /// The accounts whose turn it is with nobody asking: a sync that was
+    /// cut, a change that waits, or none for long
+    fn look(&self, d: &Data, time: i64, now: u64) -> Vec<String> {
+        let mut ids = due(d, STALE_AUTO, time);
+        ids.extend(d.accounts.iter().filter(|a| a.cal && self.cut.contains(&a.id) && !ids.contains(&a.id)).map(|a| a.id.clone()).collect::<Vec<_>>());
+        ids.retain(|id| !self.has(id) && self.may(id, By::Itself, now));
+        ids
+    }
     /// Those of `ids` that may sync, out of the accounts there are
     fn ready(&self, ids: Vec<String>, accounts: &[Account]) -> Vec<String> {
         ids.into_iter().filter(|id| !self.held.contains(id) && accounts.iter().any(|a| a.id == *id)).collect()
     }
     /// The next ones, and whether to say what goes wrong
-    fn next(&mut self, accounts: &[Account]) -> (Vec<String>, bool) {
+    fn next(&mut self, accounts: &[Account], now: u64) -> (Vec<String>, bool) {
         let mut again = std::mem::take(&mut self.again);
+        // a change made while one ran: that one took it, or says when next
+        let by = |loud: bool| if loud { By::User } else { By::Change };
+        again.retain(|id, loud| self.may(id, by(*loud), now));
         let ids = self.ready(again.keys().cloned().collect(), accounts);
         let loud = ids.iter().any(|id| again.remove(id) == Some(true));
         (ids, loud)
@@ -110,9 +183,17 @@ pub fn louder(account: &str) {
     turns().louder(account);
 }
 
+/// The account has a new password: what went wrong with the old one is over
+pub fn new_pass(account: &str) {
+    turns().brakes.remove(account);
+}
+
 /// No sync of this account until `release`
 pub fn hold(account: &str) {
-    turns().held.insert(account.into());
+    let mut t = turns();
+    t.held.insert(account.into());
+    // after "Erase all data" the ids start again
+    t.brakes.remove(account);
 }
 
 /// ...and its first one. Call it with the state free
@@ -166,6 +247,9 @@ impl Desk for Ui {
             LATER.store(true, Ordering::SeqCst);
         }
         on
+    }
+    fn allowed(&self) -> bool {
+        allowed()
     }
     fn load(&self, cal: &str) -> Option<Vec<Item>> {
         crate::calcache::load(cal)
@@ -303,7 +387,7 @@ fn unsent(d: &Data) -> Vec<String> {
 
 /// One account, now
 pub fn sync_account(st: &Shared, account: &str, loud: bool) {
-    start(st, vec![account.to_string()], loud, true);
+    start(st, vec![account.to_string()], if loud { By::User } else { By::Itself }, true);
 }
 
 /// Every account last synced over `older` seconds ago (0: all). `loud`: the
@@ -312,28 +396,36 @@ pub fn sync_all(st: &Shared, older: i64, loud: bool) {
     let Ok(s) = st.try_borrow() else { return };
     let ids = due(&s.store.data, older, Local::now().timestamp());
     drop(s);
-    start(st, ids, loud, loud);
+    start(st, ids, if loud { By::User } else { By::Itself }, loud);
 }
 
-/// From the shell's clock, every half hour
-pub fn tick(st: &Shared) {
-    sync_all(st, STALE_AUTO, false);
+/// Is it time to look for accounts to sync? `later`: one could not run, or
+/// not to the end. `minute`: once a minute. `free`: the phone is in use,
+/// unlocked, and the Calendar may use the network
+fn time_to_look(later: bool, minute: bool, free: impl Fn() -> bool, busy: bool) -> bool {
+    (later || minute) && !busy && free()
 }
 
-/// From the shell's clock, each second: what could not be sent goes up once
-/// the phone is in use again. Tried once each time, not over and over
+/// From the shell's clock, each second it ticks: the accounts whose turn it
+/// is. At once when the phone is in use again after a sync could not run,
+/// else once a minute
 pub fn catch_up(ui: &crate::AppWindow, st: &Shared) {
-    if !LATER.load(Ordering::SeqCst) || ui.global::<crate::Shell>().get_screen() == crate::ScreenId::Lock || !vault_open() {
-        return;
-    }
-    if standby() || !allowed() {
+    thread_local! { static TICK: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
+    let n = TICK.with(|t| t.replace(t.get().wrapping_add(1)));
+    let free = || !standby() && ui.global::<crate::Shell>().get_screen() != crate::ScreenId::Lock && vault_open() && allowed();
+    if !time_to_look(LATER.load(Ordering::SeqCst), n % 60 == 59, free, busy()) {
         return;
     }
     let Ok(s) = st.try_borrow() else { return };
     LATER.store(false, Ordering::SeqCst);
-    let ids = unsent(&s.store.data);
+    let ids = {
+        let mut t = turns();
+        let ids = t.look(&s.store.data, Local::now().timestamp(), clock());
+        t.cut.clear();
+        ids
+    };
     drop(s);
-    start(st, ids, false, true);
+    start(st, ids, By::Itself, true);
 }
 
 /// Something was changed on the phone: it goes up in a few seconds
@@ -346,19 +438,30 @@ pub fn changed(st: &Shared) {
             Ok(s) => due(&s.store.data, 0, 0),
             Err(_) => return changed(&st),
         };
-        start(&st, ids, false, true);
+        start(&st, ids, By::Change, true);
     });
     WAIT.with(|w| *w.borrow_mut() = Some(t));
 }
 
+/// These could not run now: `catch_up` starts them
+fn put_off(ids: impl IntoIterator<Item = String>) {
+    turns().cut.extend(ids);
+    LATER.store(true, Ordering::SeqCst);
+}
+
 /// Syncs these accounts, one at a time. `must`: when a sync is running
 /// already, once more after it
-fn start(st: &Shared, ids: Vec<String>, loud: bool, must: bool) {
+fn start(st: &Shared, mut ids: Vec<String>, by: By, must: bool) {
+    let loud = by == By::User;
+    {
+        let (t, now) = (turns(), clock());
+        ids.retain(|id| t.may(id, by, now));
+    }
     if ids.is_empty() {
         return;
     }
     if !allowed() {
-        LATER.store(true, Ordering::SeqCst);
+        put_off(ids);
         if loud {
             if controller::removed("calendar") {
                 toast(&tr("Calendar is not installed. Get it again from the Store"));
@@ -370,7 +473,7 @@ fn start(st: &Shared, ids: Vec<String>, loud: bool, must: bool) {
     }
     // what waits in the queue goes up when the screen is back on
     if standby() {
-        LATER.store(true, Ordering::SeqCst);
+        put_off(ids);
         return;
     }
     if BUSY.swap(true, Ordering::SeqCst) {
@@ -396,6 +499,9 @@ fn start(st: &Shared, ids: Vec<String>, loud: bool, must: bool) {
     let names: BTreeMap<String, String> = there.iter().map(|a| (a.id.clone(), called(a).to_string())).collect();
     let (jobs, none) = with_pass(there, open, crate::accounts::pass);
     if !none.is_empty() {
+        for id in &none {
+            turns().ended(id, Pause::Password, 0, clock());
+        }
         if let Ok(mut s) = st.try_borrow_mut() {
             if ask_pass(&mut s.store, &none) {
                 s.store.save();
@@ -412,7 +518,7 @@ fn start(st: &Shared, ids: Vec<String>, loud: bool, must: bool) {
     if jobs.is_empty() {
         BUSY.store(false, Ordering::SeqCst);
         if none.is_empty() {
-            LATER.store(true, Ordering::SeqCst);
+            put_off(names.into_keys());
             if loud {
                 toast("Unlock the phone to update your calendars");
             }
@@ -434,20 +540,30 @@ fn start(st: &Shared, ids: Vec<String>, loud: bool, must: bool) {
 fn run(jobs: Vec<(Account, String)>, loud: bool) {
     let zone = zone();
     let mut more = BTreeSet::new();
-    for (a, pass) in jobs {
+    let mut jobs = jobs.into_iter();
+    while let Some((a, pass)) = jobs.next() {
         if !Ui.go_on() {
+            put_off(std::iter::once(a.id).chain(jobs.map(|j| j.0.id)));
             break;
         }
         more.remove(&a.id);
-        let http = crate::dav::Basic { user: a.user.clone(), pass, site: calsync::server_url(&a.server) };
+        let http = crate::dav::Basic::new(a.user.clone(), pass, calsync::server_url(&a.server));
         let now = Local::now();
-        let mut out = calsync::run_account(&http, &Ui, &a.id, &zone, now.date_naive(), now.timestamp());
-        if let Some(e) = out.error.filter(|_| loud) {
+        let mut out = calsync::run_guarded(&http, &Ui, &a.id, &zone, now.date_naive(), now.timestamp());
+        if let Some(e) = out.error.as_ref().filter(|_| loud) {
             out.toasts.push(format!("{}: {e}", called(&a)));
         }
         say(out.toasts);
         more.extend(out.more);
-        turns().now.remove(&a.id);
+        if out.error.is_none() && !Ui.go_on() {
+            // the screen went off in the middle
+            put_off([a.id.clone()]);
+        }
+        {
+            let mut t = turns();
+            t.ended(&a.id, out.next, http.wait.load(Ordering::Relaxed), clock());
+            t.now.remove(&a.id);
+        }
         let _ = slint::invoke_from_event_loop(|| {
             if let Some(ui) = controller::ui_handle() {
                 crate::ctl_accounts::synced(&ui);
@@ -474,9 +590,9 @@ impl Drop for End {
                 crate::ctl_cal::show_busy(&ui);
             }
             if let Some(st) = controller::shared() {
-                let next = st.try_borrow().map(|s| turns().next(&s.store.data.accounts));
+                let next = st.try_borrow().map(|s| turns().next(&s.store.data.accounts, clock()));
                 if let Ok((ids, loud)) = next {
-                    start(&st, ids, loud, true);
+                    start(&st, ids, if loud { By::User } else { By::Change }, true);
                 }
             }
             if let Some(ui) = controller::ui_handle() {
@@ -502,7 +618,7 @@ pub fn check(server: String, user: String, pass: String, done: impl FnOnce(Resul
 #[cfg(feature = "native")]
 fn find(server: &str, user: String, pass: String) -> Result<Found, DavError> {
     let site = calsync::server_url(server);
-    crate::caldav::discover(&crate::dav::Basic { user, pass, site: site.clone() }, &site)
+    crate::caldav::discover(&crate::dav::Basic::new(user, pass, site.clone()), &site)
 }
 
 #[cfg(not(feature = "native"))]
@@ -511,6 +627,28 @@ fn find(_server: &str, _user: String, _pass: String) -> Result<Found, DavError> 
 }
 
 // ---- the event sheet ----
+
+/// Words for an event put into an account's calendar on a day the phone
+/// does not show of it. Err: too long ago, it stays where it is. Ok(None):
+/// nothing to say
+fn far(date: &str, title: &str, today: chrono::NaiveDate) -> Result<Option<String>, String> {
+    let (from, to) = crate::ctl_cal::window(today);
+    match date.parse::<chrono::NaiveDate>() {
+        Ok(d) if d < from => Err(trf("“%1” is too old for an account's calendar: only the last %2 days are shown. Nothing was changed.", &[title, &(today - from).num_days().to_string()])),
+        Ok(d) if d > to => Ok(Some(trf("“%1” goes to the server. This phone shows it from %2 days before.", &[title, &(to - today).num_days().to_string()]))),
+        _ => Ok(None),
+    }
+}
+
+/// An account's calendar would not show this day on the phone any more
+pub fn too_old(date: &str) -> bool {
+    far(date, "", Local::now().date_naive()).is_err()
+}
+
+/// `far` for a new event, once it is saved in `cal`
+pub fn far_away(cal: &str, date: &str, title: &str) -> Option<String> {
+    if cal.is_empty() { None } else { far(date, title, Local::now().date_naive()).ok()? }
+}
 
 /// A new event in an account's calendar. False: not possible, keep it on
 /// the phone. The caller saves, then `changed`
@@ -521,7 +659,8 @@ pub fn add(s: &mut Store, cal: &str, date: &str, time: &str, title: &str, remind
 /// The sheet's Save for a new event. False: it is on the phone, though
 /// `cal` was picked. The caller saves the store
 pub fn add_new(s: &mut Store, cal: &str, date: &str, time: &str, title: &str, remind: i32) -> bool {
-    let there = cal.is_empty() || add(s, cal, date, time, title, remind);
+    // one from long ago would leave the phone after the next sync
+    let there = cal.is_empty() || (!too_old(date) && add(s, cal, date, time, title, remind));
     if there {
         s.data.prefs.insert("cal_last".into(), cal.into());
     }
@@ -538,11 +677,10 @@ fn choice(e: &Event) -> usize {
 }
 
 /// The sheet opens on this event, with this time (None: all day) and title.
-/// What is saved
-/// or deleted later is this one, whatever a sync does in the meantime. Gives
-/// its calendar and reminder choice as they are in the store: the list may
-/// be older, and Save would take the difference for a change. None: the
-/// event is gone
+/// What is saved or deleted later is this one, whatever a sync does in the
+/// meantime. Gives its calendar and reminder choice as they are in the
+/// store: the list may be older, and Save would take the difference for a
+/// change. None: the event is gone
 pub fn open_event(s: &Store, id: i64, time: Option<&str>, title: &str) -> Option<(String, i32)> {
     let e = s.data.events.iter().find(|e| e.id == id).map(|e| shown(e, time, title));
     let now = e.as_ref().map(|e| (e.cal.clone(), choice(e) as i32));
@@ -630,13 +768,16 @@ enum Act {
 /// Can `ch`, made on `was` (None: the list no longer had it when the sheet
 /// opened), be made on the event as it is now? Whatever stands in the way
 /// is said
-fn plan(s: &Store, was: Option<&Event>, ch: &Change) -> Act {
+fn plan(s: &Store, was: Option<&Event>, ch: &Change, today: chrono::NaiveDate) -> Act {
     let gone = || Act::Say(gone_text());
     let Some(was) = was else { return gone() };
     match calsync::find(s, was, ch) {
         // a series by now, or a calendar the user may only read
         calsync::Found::Event(e) if s.event_readonly(&e) => Act::Say(trf("“%1” can no longer be changed on this phone.", &[&was.title])),
-        calsync::Found::Event(e) => Act::Work(e),
+        calsync::Found::Event(e) => match ch {
+            Change::Save { cal: Some(to), .. } if !to.is_empty() => far(&e.date, &e.title, today).map_or_else(Act::Say, |_| Act::Work(e)),
+            _ => Act::Work(e),
+        },
         calsync::Found::Conflict => Act::Say(trf("“%1” was changed on the server. The server copy is kept.", &[&was.title])),
         // without its calendar it was not the server that deleted it
         calsync::Found::Gone if s.data.account_cals.iter().any(|c| c.id == was.cal) => Act::Say(trf("“%1” was deleted on the server.", &[&was.title])),
@@ -678,7 +819,7 @@ fn change(was: Option<Event>, ch: Change, tries: u32) {
             None => tell(gone_text()),
         };
     };
-    let act = plan(&s.store, was.as_ref(), &ch);
+    let act = plan(&s.store, was.as_ref(), &ch, Local::now().date_naive());
     let (e, was) = match (act, was) {
         (Act::Work(e), Some(was)) => (*e, was),
         (Act::Say(text), _) => {
@@ -727,6 +868,9 @@ fn finish(was: Event, e: Event, wait: calsync::Waiting, ch: Change, ready: calsy
         if ch == Change::Delete {
             toast(&tr("Event deleted"));
         }
+        if let Change::Save { cal: Some(to), .. } = &ch {
+            far_away(to, &e.date, &e.title).into_iter().for_each(tell);
+        }
         if sends {
             changed(&st);
         }
@@ -753,6 +897,9 @@ mod tests {
         assert_eq!(t.next(99000, true), None);
     }
 
+    fn today() -> chrono::NaiveDate {
+        "2026-12-26".parse().unwrap()
+    }
     fn accounts(ids: &[&str]) -> Vec<Account> {
         ids.iter().map(|id| Account { id: id.to_string(), cal: true, ..Default::default() }).collect()
     }
@@ -769,20 +916,20 @@ mod tests {
         t.ask(ids(&["a2"]), false);
         assert!(t.has("a2"), "its turn comes");
         t.now.clear();
-        assert_eq!(t.next(&accounts(&["a1", "a2"])), (ids(&["a2"]), true), "asked for out loud once is enough");
+        assert_eq!(t.next(&accounts(&["a1", "a2"]), 0), (ids(&["a2"]), true), "asked for out loud once is enough");
         assert!(!t.has("a1"));
-        assert_eq!(t.next(&accounts(&["a1", "a2"])), (vec![], false));
+        assert_eq!(t.next(&accounts(&["a1", "a2"]), 0), (vec![], false));
     }
 
     #[test]
     fn a_removed_account_has_no_turn() {
         let mut t = Turns::default();
         t.ask(ids(&["a1"]), true);
-        assert_eq!(t.next(&accounts(&["a2"])), (vec![], false));
+        assert_eq!(t.next(&accounts(&["a2"]), 0), (vec![], false));
         // nor does its loudness go to another
         t.ask(ids(&["a1"]), true);
         t.ask(ids(&["a2"]), false);
-        assert_eq!(t.next(&accounts(&["a2"])), (ids(&["a2"]), false));
+        assert_eq!(t.next(&accounts(&["a2"]), 0), (ids(&["a2"]), false));
     }
 
     #[test]
@@ -839,22 +986,22 @@ mod tests {
         let was = opened(id).unwrap();
         assert_eq!(touched(&was, "00:00", "A", 0, "a1/c1"), None, "nothing was touched");
         let title = touched(&was, "00:00", "B", 0, "a1/c1").unwrap();
-        assert!(matches!(plan(&s, Some(&was), &title), Act::Work(_)), "the time is no conflict");
+        assert!(matches!(plan(&s, Some(&was), &title, today()), Act::Work(_)), "the time is no conflict");
         let time = touched(&was, "14:00", "A", 0, "a1/c1").unwrap();
-        assert!(matches!(plan(&s, Some(&was), &time), Act::Say(_)), "this one is");
-        assert!(matches!(plan(&s, Some(&was), &Change::Delete), Act::Say(_)), "not the event that was seen");
+        assert!(matches!(plan(&s, Some(&was), &time, today()), Act::Say(_)), "this one is");
+        assert!(matches!(plan(&s, Some(&was), &Change::Delete, today()), Act::Say(_)), "not the event that was seen");
         // it stayed all day
         put(&mut s, |e| (e.all_day, e.time, e.end) = (true, String::new(), String::new()));
         open_event(&s, id, None, "A");
         let was = opened(id).unwrap();
         assert_eq!(touched(&was, "00:00", "A", 0, "a1/c1"), None);
-        assert!(matches!(plan(&s, Some(&was), &Change::Delete), Act::Work(_)));
+        assert!(matches!(plan(&s, Some(&was), &Change::Delete, today()), Act::Work(_)));
         // the other way round: the list has a time that is no more
         open_event(&s, id, Some("09:00"), "A");
         let was = opened(id).unwrap();
         assert_eq!(touched(&was, "09:00", "A", 0, "a1/c1"), None);
         let time = touched(&was, "14:00", "A", 0, "a1/c1").unwrap();
-        assert!(matches!(plan(&s, Some(&was), &time), Act::Say(_)), "not dropped without a word");
+        assert!(matches!(plan(&s, Some(&was), &time, today()), Act::Say(_)), "not dropped without a word");
     }
 
     #[test]
@@ -922,7 +1069,7 @@ mod tests {
         t.ask(ids(&["a1"]), false);
         t.louder("a1");
         t.louder("a2");
-        assert_eq!(t.next(&accounts(&["a1", "a2"])), (ids(&["a1"]), true), "and asks for no other");
+        assert_eq!(t.next(&accounts(&["a1", "a2"]), 0), (ids(&["a1"]), true), "and asks for no other");
     }
 
     #[test]
@@ -945,6 +1092,101 @@ mod tests {
         // not used for the Calendar
         s.data.accounts[1].cal = false;
         assert_eq!((unsent(&s.data), due(&s.data, 300, 1100)), (ids(&["a3"]), ids(&["a3"])));
+    }
+
+    #[test]
+    fn a_sync_that_failed_waits() {
+        let mut t = Turns::default();
+        assert!(t.may("a1", By::Itself, 0));
+        // each time twice as long, up to an hour
+        let mut now = 1000;
+        for wait in [300, 600, 1200, 2400, 3600, 3600, 3600] {
+            t.ended("a1", Pause::Failed, 0, now);
+            assert!(!t.may("a1", By::Itself, now + wait - 1) && !t.may("a1", By::Change, now + wait - 1), "{wait}");
+            assert!(t.may("a1", By::User, now) && t.may("a2", By::Itself, now));
+            now += wait;
+            assert!(t.may("a1", By::Itself, now));
+        }
+        // well again: from the start
+        t.ended("a1", Pause::None, 0, now);
+        assert!(t.may("a1", By::Itself, now));
+        // as long as the server asks, within reason
+        t.ended("a1", Pause::Failed, 900, now);
+        assert!(!t.may("a1", By::Itself, now + 899) && t.may("a1", By::Itself, now + 900));
+        t.ended("a1", Pause::Failed, u64::MAX, now);
+        assert!(t.may("a1", By::Itself, now + 6 * 3600));
+        for _ in 0..100 {
+            t.ended("a1", Pause::Failed, 0, now);
+        }
+        // a wrong password is not tried again until the user does something
+        t.ended("a1", Pause::Password, 0, now);
+        assert!(!t.may("a1", By::Itself, now + 1_000_000) && !t.may("a1", By::Change, now + 1_000_000) && t.may("a1", By::User, now));
+        // nothing failed, but it waits: a new change does not
+        t.ended("a2", Pause::Short, 0, now);
+        assert!(!t.may("a2", By::Itself, now + 299) && t.may("a2", By::Change, now) && t.may("a2", By::Itself, now + 300));
+        // nor do they get past it as the next ones after another sync
+        t.ask(ids(&["a1", "a2"]), false);
+        assert_eq!(t.next(&accounts(&["a1", "a2"]), now), (ids(&["a2"]), false));
+        t.ask(ids(&["a1"]), true);
+        assert_eq!(t.next(&accounts(&["a1", "a2"]), now), (ids(&["a1"]), true));
+    }
+
+    #[test]
+    fn who_comes_when_the_phone_is_in_use_again() {
+        let time = 1_000_000;
+        let mut s = Store::memory(Data::default());
+        for last_sync in [time - 100, time - 100, time - 1800, time - 100] {
+            let id = s.add_account(Account { cal: true, last_sync, ..Default::default() });
+            let _ = s.set_account_cals(&id, &[crate::caldav::RemoteCal { href: format!("https://{id}.example.test/c/"), name: "Home".into(), writable: true, ..Default::default() }]);
+        }
+        let mut t = Turns::default();
+        assert_eq!(t.look(&s.data, time, 0), ["a3"], "none for half an hour");
+        // cut in the middle, however fresh the last one was
+        t.cut.insert("a1".into());
+        t.cut.insert("a9".into());
+        assert_eq!(t.look(&s.data, time, 0), ["a3", "a1"]);
+        s.queue(crate::store::Pending { cal: "a2/c2".into(), href: "https://a2.example.test/c/1.ics".into(), op: "put".into(), ..Default::default() });
+        assert_eq!(t.look(&s.data, time, 0), ["a2", "a3", "a1"]);
+        // the server refuses: a change that waits is not tried each minute
+        t.ended("a2", Pause::Failed, 0, 0);
+        assert_eq!((t.look(&s.data, time, 60), t.look(&s.data, time, 300)), (ids(&["a3", "a1"]), ids(&["a2", "a3", "a1"])));
+        // it syncs already
+        t.now.insert("a3".into());
+        assert_eq!(t.look(&s.data, time, 60), ["a1"]);
+    }
+
+    #[test]
+    fn when_to_look() {
+        let look = |later, minute, free, busy| time_to_look(later, minute, || free, busy);
+        assert!(look(true, false, true, false), "at once after the screen comes back");
+        assert!(look(false, true, true, false), "and once a minute");
+        assert!(!look(false, false, true, false));
+        assert!(!look(true, true, false, false), "screen off, locked, not allowed");
+        assert!(!look(true, true, true, true), "one runs");
+        let asked = std::cell::Cell::new(false);
+        time_to_look(false, false, || { asked.set(true); true }, false);
+        assert!(!asked.get(), "most seconds it costs nothing");
+    }
+
+    #[test]
+    fn a_day_the_phone_does_not_show() {
+        let (mut s, _) = with_event();
+        let days = |n: i64| (today() + chrono::Duration::days(n)).to_string();
+        assert_eq!((far(&days(-90), "A", today()), far(&days(400), "A", today())), (Ok(None), Ok(None)));
+        assert_eq!(far(&days(401), "A", today()), Ok(Some("“A” goes to the server. This phone shows it from 400 days before.".into())));
+        let old = "“Old” is too old for an account's calendar: only the last 90 days are shown. Nothing was changed.";
+        // the phone's own event, into the account
+        let id = s.add_event_full(&days(-91), "09:00", "Old", 0);
+        let was = s.data.events.iter().find(|e| e.id == id).unwrap().clone();
+        let to = |cal: &str| Change::Save { time: None, title: None, remind: None, cal: Some(cal.into()) };
+        assert_eq!(plan(&s, Some(&was), &to("a1/c1"), today()), Act::Say(old.into()));
+        assert!(matches!(plan(&s, Some(&was), &save_title("B"), today()), Act::Work(_)), "it can still be changed here");
+        assert!(matches!(plan(&s, Some(&was), &to(""), today()), Act::Work(_)));
+        // a new one stays on the phone
+        assert!(!add_new(&mut s, "a1/c1", "2001-01-01", "09:00", "New", 0));
+        assert_eq!(s.data.events.last().unwrap().cal, "");
+        assert_eq!(far_away("", "2099-01-01", "A"), None);
+        assert!(far_away("a1/c1", "2099-01-01", "A").is_some());
     }
 
     #[test]
@@ -990,26 +1232,26 @@ mod tests {
         };
         for ch in [save_title("B"), Change::Delete] {
             let (mut s, was) = with_event();
-            assert_eq!(plan(&s, Some(&was), &ch), Act::Work(Box::new(was.clone())));
+            assert_eq!(plan(&s, Some(&was), &ch, today()), Act::Work(Box::new(was.clone())));
             // a series now, longer than a day, or no right to write there
             let only = "“A” can no longer be changed on this phone.";
             put(&mut s, |e| e.repeats = true);
-            assert_eq!(text(plan(&s, Some(&was), &ch)), only);
+            assert_eq!(text(plan(&s, Some(&was), &ch, today())), only);
             put(&mut s, |e| e.multi_day = true);
-            assert_eq!(text(plan(&s, Some(&was), &ch)), only);
+            assert_eq!(text(plan(&s, Some(&was), &ch, today())), only);
             put(&mut s, |_| {});
             s.data.account_cals[0].writable = false;
-            assert_eq!(text(plan(&s, Some(&was), &ch)), only);
+            assert_eq!(text(plan(&s, Some(&was), &ch, today())), only);
             s.data.account_cals[0].writable = true;
             // the same thing changed there
             put(&mut s, |e| e.title = "Theirs".into());
-            assert_eq!(text(plan(&s, Some(&was), &ch)), "“A” was changed on the server. The server copy is kept.");
+            assert_eq!(text(plan(&s, Some(&was), &ch, today())), "“A” was changed on the server. The server copy is kept.");
             s.set_account_events("a1/c1", &[]);
-            assert_eq!(text(plan(&s, Some(&was), &ch)), "“A” was deleted on the server.");
+            assert_eq!(text(plan(&s, Some(&was), &ch, today())), "“A” was deleted on the server.");
             let _ = s.remove_account("a1");
-            assert_eq!(text(plan(&s, Some(&was), &ch)), "This event is no longer there");
+            assert_eq!(text(plan(&s, Some(&was), &ch, today())), "This event is no longer there");
             // gone before the sheet opened
-            assert_eq!(text(plan(&s, None, &ch)), "This event is no longer there");
+            assert_eq!(text(plan(&s, None, &ch, today())), "This event is no longer there");
         }
     }
 

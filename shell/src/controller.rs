@@ -3536,9 +3536,8 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
             }
             None => ui.global::<Shell>().set_app_has_picture(false),
         }
-        // Files shows what the computer copied over the cable since the last
-        // look (MTP writes straight to disk, nothing told the index)
-        // Calendar: its linked calendars come again when over an hour old
+        // Calendar: its linked calendars come again when over an hour old,
+        // its accounts after five minutes
         if s.live && id.as_str() == "calendar" {
             slint::Timer::single_shot(std::time::Duration::from_millis(900), || {
                 if let Some(st) = shared() {
@@ -3546,6 +3545,8 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
                 }
             });
         }
+        // Files shows what the computer copied over the cable since the last
+        // look (MTP writes straight to disk, nothing told the index)
         if s.live && id.as_str() == "files" {
             let w = ui.as_weak();
             slint::Timer::single_shot(std::time::Duration::from_millis(350), move || {
@@ -4147,12 +4148,15 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
             s.store.save();
             push_calendar(&ui, &s);
             drop(s);
+            let far = crate::ctl_caldav::far_away(&cal, &date, &title);
             if there && !cal.is_empty() {
+                far.into_iter().for_each(crate::ctl_caldav::tell);
                 if let Some(st) = shared() {
                     crate::ctl_caldav::changed(&st);
                 }
             } else if !there {
-                toast(&ui, "This calendar cannot be changed any more. The event is kept on this phone");
+                let old = crate::ctl_caldav::too_old(&date);
+                toast(&ui, &if old { crate::i18n::tr("An account's calendar shows only the last 90 days. The event is kept on this phone") } else { crate::i18n::tr("This calendar cannot be changed any more. The event is kept on this phone") });
             }
             return;
         }
@@ -4531,12 +4535,6 @@ pub fn start_timers(ui: &AppWindow, st: &Shared) -> Vec<slint::Timer> {
                 crate::ctl_caldav::pump();
                 if let Some(st) = shared() {
                     crate::ctl_caldav::catch_up(&ui, &st);
-                }
-                // accounts: every half hour, screen on
-                if n % 1800 == 900 && !ui.global::<Shell>().get_screen_off() {
-                    if let Some(st) = shared() {
-                        crate::ctl_caldav::tick(&st);
-                    }
                 }
             }
             push_clock(&ui, Local::now().naive_local());

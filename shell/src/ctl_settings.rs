@@ -801,7 +801,7 @@ fn build(ui: &AppWindow, st: &State, page: &str) -> (String, Vec<SRow>) {
         "accounts" => {
             let now = chrono::Local::now();
             let mut v: Vec<SRow> = st.store.data.accounts.iter().map(|a| {
-                let (status, failed) = crate::ctl_accounts::status(a, now);
+                let (status, failed) = crate::ctl_accounts::shown_status(a, now);
                 own(1, &format!("nav:account:{}", a.id), &a.label, &if failed { a.user.clone() } else { format!("{}\n{status}", a.user) }, i.get_account_f(), if failed { &status } else { "" })
             }).collect();
             v.push(act("act:accadd", "Add account", "", i.get_plus()));
@@ -814,7 +814,7 @@ fn build(ui: &AppWindow, st: &State, page: &str) -> (String, Vec<SRow>) {
             let Some(a) = st.store.data.accounts.iter().find(|a| a.id == id) else {
                 return ("Accounts".into(), vec![note("This account is no longer there")]);
             };
-            let (status, failed) = crate::ctl_accounts::status(a, chrono::Local::now());
+            let (status, failed) = crate::ctl_accounts::shown_status(a, chrono::Local::now());
             let mut v = vec![
                 own(3, "", &tr("Username"), &a.user, "".into(), ""),
                 own(3, "", &tr("Server"), &a.server, "".into(), ""),

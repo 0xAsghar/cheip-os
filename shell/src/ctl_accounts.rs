@@ -178,9 +178,17 @@ fn renew(s: &mut Store, id: &str, set_pass: impl FnOnce(&str) -> bool) -> Option
     Some(kept)
 }
 
+/// `status`, or why nothing syncs at all
+pub fn shown_status(a: &Account, now: DateTime<Local>) -> (String, bool) {
+    if controller::removed("calendar") {
+        return (tr("Calendar is not installed"), false);
+    }
+    status(a, now)
+}
+
 /// "Last sync: 10:42", "Last sync: Dec 3", what went wrong (true), or "Not
 /// synced yet"
-pub fn status(a: &Account, now: DateTime<Local>) -> (String, bool) {
+fn status(a: &Account, now: DateTime<Local>) -> (String, bool) {
     if !a.error.is_empty() {
         return (a.error.clone(), true);
     }
@@ -416,6 +424,7 @@ fn change_answered(n: u64, id: String, pass: String, r: Result<Found, String>) {
         Some(true) => {
             close(&ui);
             tell(tr("Password changed"));
+            ctl_caldav::new_pass(&id);
             // one that runs still has the old password: once more after it
             ctl_caldav::sync_account(&st, &id, false);
             synced(&ui);
