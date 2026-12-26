@@ -154,6 +154,11 @@ fn account_shots(ctx: &mut Ctx, ui: &AppWindow) {
     set.invoke_back();
     set.invoke_row_clicked("nav:account:a1".into());
     snap("settings-account", 500);
+    set.invoke_row_clicked("act:accpass:a1".into());
+    snap("settings-account-password", 600);
+    set.set_acc_error("Wrong username or password".into());
+    snap("settings-account-password-wrong", 400);
+    set.invoke_acc_close();
     set.invoke_row_clicked("act:accask:a1".into());
     snap("settings-account-remove", 400);
     set.invoke_acc_close();
@@ -164,6 +169,13 @@ fn account_shots(ctx: &mut Ctx, ui: &AppWindow) {
     write("ada");
     write("\n");
     snap("settings-add-account-server", 500);
+    // the error of an answer that comes while the server is written in
+    set.set_acc_error("Wrong username or password".into());
+    snap("settings-add-account-server-error", 500);
+    write("c");
+    snap("settings-add-account-server-again", 500);
+    write("\u{8}");
+    set.set_acc_error("".into());
     write("\n");
     snap("settings-add-account-password", 500);
     write("secret");
@@ -192,6 +204,11 @@ fn account_shots(ctx: &mut Ctx, ui: &AppWindow) {
     set.invoke_open_page("".into());
     snap("settings-accounts-search", 800);
     set.set_query("".into());
+    // an account waiting for its turn to sync
+    cheip_shell::ctl_caldav::hold("a1");
+    controller::open_settings_page(ui, "accounts");
+    set.invoke_row_clicked("nav:account:a1".into());
+    snap("settings-account-syncing", 800);
 }
 
 fn main() {

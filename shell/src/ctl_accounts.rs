@@ -18,6 +18,10 @@ use crate::{accounts, calsync, AppWindow, Settings, Shell};
 
 /// The key of an account's "Sync now" row, before its id
 pub const SYNC: &str = "act:accsync:";
+/// ...of "Change password"
+pub const PASS: &str = "act:accpass:";
+/// ...and of "Remove account"
+pub const REMOVE: &str = "act:accask:";
 
 /// What was typed, cleaned. Without the password: it must not end up in a
 /// message or in the store by way of this
@@ -92,9 +96,9 @@ fn clean_server(typed: &str) -> Result<String, String> {
 }
 
 /// Is there an account for this server and user already? An email is the
-/// same however it is written; a plain user name may not be
+/// same however it is written; a plain user name may not be, nor a path
 fn is_known(have: &[Account], server: &str, user: &str) -> bool {
-    let site = |s: &str| calsync::server_url(s).to_lowercase().trim_end_matches('/').to_string();
+    let site = |s: &str| calsync::server_url(s).trim_end_matches('/').to_string();
     let same = |a: &str| if a.contains('@') { a.eq_ignore_ascii_case(user) } else { a == user };
     have.iter().any(|a| site(&a.server) == site(server) && same(&a.user))
 }
@@ -137,7 +141,10 @@ fn label(user: &str, server: &str) -> String {
 /// the id, and the calendars whose old files must go before the first sync.
 /// The caller saves
 fn keep(s: &mut Store, f: &Form, found: &Found, set_pass: impl FnOnce(&str) -> bool) -> Result<(String, Vec<String>), Refused> {
-    if is_known(&s.data.accounts, &f.server, &f.user) {
+    // the server's own name for the user tells it too, typed another way
+    let place = |p: &str| p.trim_end_matches('/').to_string();
+    let same = |a: &Account| !a.principal.is_empty() && place(&a.principal) == place(&found.principal);
+    if is_known(&s.data.accounts, &f.server, &f.user) || s.data.accounts.iter().any(same) {
         return Err(Refused::Known);
     }
     let id = s.add_account(Account {
@@ -157,6 +164,18 @@ fn keep(s: &mut Store, f: &Form, found: &Found, set_pass: impl FnOnce(&str) -> b
     }
     let new = s.set_account_cals(&id, &found.calendars);
     Ok((id, new))
+}
+
+/// A new password for an account that is here. None: it was removed
+/// meanwhile. False: the vault did not take it, the old one stays. Its
+/// calendars and what waits to be sent are not touched. The caller saves
+fn renew(s: &mut Store, id: &str, set_pass: impl FnOnce(&str) -> bool) -> Option<bool> {
+    let a = s.data.accounts.iter_mut().find(|a| a.id == id)?;
+    let kept = set_pass(id);
+    if kept {
+        a.error.clear();
+    }
+    Some(kept)
 }
 
 /// "Last sync: 10:42", "Last sync: Dec 3", what went wrong (true), or "Not
@@ -221,13 +240,16 @@ fn close(ui: &AppWindow) {
     g.set_acc_error("".into());
     g.set_acc_found(slint::ModelRc::default());
     g.set_acc_ask_id("".into());
+    g.set_acc_change_id("".into());
 }
 
 /// Settings shows `page` now: a sheet that belongs to another one closes
 pub fn page_shown(ui: &AppWindow, page: &str) {
     let g = ui.global::<Settings>();
-    let astray = (g.get_acc_open() && page != "accounts") || (!g.get_acc_ask_id().is_empty() && !page.starts_with("account:"));
-    if astray {
+    let of = |id: slint::SharedString| page.strip_prefix("account:") == Some(id.as_str());
+    let (change, ask) = (g.get_acc_change_id(), g.get_acc_ask_id());
+    let sheet = !g.get_acc_open() || if change.is_empty() { page == "accounts" } else { of(change) };
+    if !sheet || !(ask.is_empty() || of(ask)) {
         close(ui);
     }
 }
@@ -236,6 +258,17 @@ pub fn page_shown(ui: &AppWindow, page: &str) {
 pub fn open_add(ui: &AppWindow) {
     close(ui);
     ui.global::<Settings>().set_acc_open(true);
+}
+
+/// The "Change password" row
+pub fn open_change(ui: &AppWindow, st: &State, id: &str) {
+    let Some(a) = st.store.data.accounts.iter().find(|a| a.id == id) else { return };
+    close(ui);
+    let g = ui.global::<Settings>();
+    g.set_acc_user(a.user.as_str().into());
+    g.set_acc_server(a.server.as_str().into());
+    g.set_acc_change_id(id.into());
+    g.set_acc_open(true);
 }
 
 /// The "Remove account" row
@@ -249,23 +282,17 @@ pub fn ask_remove(ui: &AppWindow, st: &State, id: &str) {
 
 /// The "Sync now" row. Call it with the state free
 pub fn sync(ui: &AppWindow, st: &Shared, id: &str) {
-    let g = ui.global::<Settings>();
-    if g.get_busy_key().starts_with(SYNC) {
+    if ctl_caldav::syncing(id) {
         return;
     }
-    // says so by itself when it cannot (no permission, vault locked)
+    // says so by itself when it cannot (no permission, vault locked).
+    // While another account syncs, this one is next
     ctl_caldav::sync_account(st, id, true);
-    if ctl_caldav::busy() {
-        g.set_busy_key(format!("{SYNC}{id}").into());
-    }
+    synced(ui);
 }
 
-/// A sync wrote something, or ended: the page shows it
+/// A sync began, wrote something, or ended: the page shows it
 pub fn synced(ui: &AppWindow) {
-    let g = ui.global::<Settings>();
-    if !ctl_caldav::busy() && g.get_busy_key().starts_with(SYNC) {
-        g.set_busy_key("".into());
-    }
     if on_screen(ui) {
         crate::ctl_settings::refresh_accounts(ui);
     }
@@ -322,27 +349,90 @@ fn answered(n: u64, form: Form, pass: String, r: Result<Found, String>) {
         Err(Refused::Password) => return fail(no_vault()),
     };
     s.store.save();
+    // a file left under one of the new ids must not be taken for theirs: no
+    // sync before they are gone, whoever asks. Goes on if the page is left
+    ctl_caldav::hold(&id);
     drop(s);
     g.set_acc_found(controller::model(found.calendars.iter().map(|c| c.name.clone().into()).collect()));
     crate::ctl_settings::refresh(&ui);
-    // a file left under one of the new ids must not be taken for theirs
     crate::bg(move || {
         crate::calcache::forget(&new);
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(st) = controller::shared() {
-                ctl_caldav::sync_account(&st, &id, false);
+                ctl_caldav::release(&st, &id);
             }
         });
     });
 }
 
-/// Why the vault did not take the password
+/// The sheet's Save: asks the account's server about the new password
+fn change(ui: &AppWindow, st: &Shared, id: &str, pass: String) {
+    let g = ui.global::<Settings>();
+    if CHECKS.with(|c| c.borrow().running.is_some()) {
+        return;
+    }
+    let a = match st.try_borrow() {
+        Ok(s) => s.store.data.accounts.iter().find(|a| a.id == id).cloned(),
+        Err(_) => return,
+    };
+    let Some(a) = a else { return close(ui) };
+    if pass.is_empty() {
+        return g.set_acc_error(tr("Write the password").into());
+    }
+    let Some(n) = CHECKS.with(|c| c.borrow_mut().start()) else { return };
+    g.set_acc_error("".into());
+    g.set_acc_checking(true);
+    ctl_caldav::check(a.server, a.user, pass.clone(), move |r| change_answered(n, a.id, pass, r));
+}
+
+/// The server's answer, on the interface thread. Until the vault has the
+/// new password the old one stays
+fn change_answered(n: u64, id: String, pass: String, r: Result<Found, String>) {
+    if !CHECKS.with(|c| c.borrow_mut().finish(n)) {
+        return;
+    }
+    let (Some(ui), Some(st)) = (controller::ui_handle(), controller::shared()) else { return };
+    if !on_screen(&ui) {
+        return close(&ui);
+    }
+    let g = ui.global::<Settings>();
+    g.set_acc_checking(false);
+    let fail = |e: String| g.set_acc_error(e.into());
+    if let Err(e) = r {
+        return fail(e);
+    }
+    let not_saved = || tr("The password could not be saved. The old one is still in use");
+    let Ok(mut s) = st.try_borrow_mut() else { return fail(not_saved()) };
+    let kept = renew(&mut s.store, &id, |id| accounts::set_pass(id, Some(&pass)));
+    if kept == Some(true) {
+        s.store.save();
+    }
+    drop(s);
+    match kept {
+        None => close(&ui),
+        Some(false) => fail(locked().unwrap_or_else(not_saved)),
+        Some(true) => {
+            close(&ui);
+            tell(tr("Password changed"));
+            // one that runs still has the old password: once more after it
+            ctl_caldav::sync_account(&st, &id, false);
+            synced(&ui);
+        }
+    }
+}
+
+/// Why the vault did not take a new account's password
 fn no_vault() -> String {
+    locked().unwrap_or_else(|| tr("The password could not be saved, so the account was not added"))
+}
+
+/// What to do when the vault is locked. None: it is not
+fn locked() -> Option<String> {
     #[cfg(feature = "native")]
     if !crate::vault::unlocked() {
-        return tr("Saved passwords are locked. Lock the phone, unlock it and try again");
+        return Some(tr("Saved passwords are locked. Lock the phone, unlock it and try again"));
     }
-    tr("The password could not be saved, so the account was not added")
+    None
 }
 
 /// The question's Remove
@@ -378,6 +468,12 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
     g.on_add_account(move |user, server, pass| {
         if let Some(ui) = w.upgrade() {
             add(&ui, &s, &user, &server, pass.to_string());
+        }
+    });
+    let (w, s) = (ui.as_weak(), st.clone());
+    g.on_change_password(move |id, pass| {
+        if let Some(ui) = w.upgrade() {
+            change(&ui, &s, &id, pass.to_string());
         }
     });
     let (w, s) = (ui.as_weak(), st.clone());
@@ -442,7 +538,7 @@ mod tests {
         for (server, user) in [
             ("https://cloud.example.org/dav", "ada"),
             ("https://cloud.example.org/dav/", "ada"),
-            ("https://CLOUD.example.org:443/DAV/", "ada"),
+            ("https://CLOUD.example.org:443/dav/", "ada"),
             ("https://caldav.icloud.com", "Ada@iCloud.com"),
         ] {
             assert!(is_known(&have, server, user), "{server} {user}");
@@ -452,6 +548,8 @@ mod tests {
             ("https://cloud.example.org/dav", "Ada"),
             ("https://cloud.example.org:8443/dav", "ada"),
             ("https://cloud.example.org/other", "ada"),
+            // a path is another one in capitals
+            ("https://cloud.example.org/DAV", "ada"),
             ("https://caldav.icloud.com/", "ada"),
         ] {
             assert!(!is_known(&have, server, user), "{server} {user}");
@@ -494,6 +592,36 @@ mod tests {
         // added in the meantime
         assert_eq!(keep(&mut s, &form("https://dav.example.org"), &found(&["Home"]), |_| true), Err(Refused::Known));
         assert_eq!(s.data.accounts.len(), 1);
+        // the same one, typed another way: the server gives the same principal
+        let other = Form { user: "ada@example.org".into(), server: "https://example.org/".into() };
+        assert_eq!(keep(&mut s, &other, &found(&["Home"]), |_| true), Err(Refused::Known));
+        assert_eq!(s.data.accounts.len(), 1);
+        // a principal nobody gave says nothing
+        s.data.accounts[0].principal.clear();
+        assert!(keep(&mut s, &other, &Found { principal: String::new(), ..found(&["Home"]) }, |_| true).is_ok());
+    }
+
+    #[test]
+    fn a_new_password_changes_nothing_else() {
+        let mut s = Store::memory(Data::default());
+        let (id, _) = keep(&mut s, &form("https://dav.example.org/"), &found(&["Home"]), |_| true).unwrap();
+        let cal = s.data.account_cals[0].id.clone();
+        s.data.account_cals[0].sync_token = "t1".into();
+        s.queue(pending(&cal, "1"));
+        s.data.accounts[0].error = "Wrong username or password".into();
+        let before = serde_json::to_string(&s.data).unwrap();
+
+        assert_eq!(renew(&mut s, &id, |_| false), Some(false));
+        assert_eq!(serde_json::to_string(&s.data).unwrap(), before, "the vault said no: all as it was");
+
+        let mut under = String::new();
+        assert_eq!(renew(&mut s, &id, |id| { under = id.into(); true }), Some(true));
+        assert_eq!(under, id);
+        assert_eq!(s.data.accounts[0].error, "");
+        s.data.accounts[0].error = "Wrong username or password".into();
+        assert_eq!(serde_json::to_string(&s.data).unwrap(), before, "calendars and queue stay");
+
+        assert_eq!(renew(&mut s, "a9", |_| panic!("no password for an account that is gone")), None);
     }
 
     #[test]
@@ -540,7 +668,7 @@ mod tests {
     fn the_question_names_what_is_lost() {
         let mut s = Store::memory(Data::default());
         let (a, _) = keep(&mut s, &form("https://dav.example.org/"), &found(&["Home"]), |_| true).unwrap();
-        let (b, _) = keep(&mut s, &Form { user: "bob".into(), ..form("https://dav.example.org/") }, &found(&["Home"]), |_| true).unwrap();
+        let (b, _) = keep(&mut s, &Form { user: "bob".into(), ..form("https://dav.example.org/") }, &Found { principal: "https://dav.example.org/p/bob/".into(), ..found(&["Home"]) }, |_| true).unwrap();
         let cal = |s: &Store, id: &str| s.data.account_cals.iter().find(|c| c.account == id).unwrap().id.clone();
         let (ca, cb) = (cal(&s, &a), cal(&s, &b));
         let plain = "ada\nIts events leave this phone. Nothing is deleted on the server.";

@@ -147,12 +147,12 @@ fn bt_tap(ui: &AppWindow, mac: &str) {
 const CUSTOM: [&str; 10] = ["wifi", "sound", "battery", "storage", "android", "update", "appinfo", "style", "display", "keyboard"];
 
 fn row(kind: i32, key: &str, title: &str, sub: &str, glyph: SharedString, on: bool, value: f32) -> SRow {
-    SRow { kind, key: key.into(), title: crate::i18n::tr(title).into(), subtitle: crate::i18n::tr(sub).into(), glyph, on, value }
+    SRow { kind, key: key.into(), title: crate::i18n::tr(title).into(), subtitle: crate::i18n::tr(sub).into(), glyph, on, value, fault: "".into() }
 }
 /// A row whose words are the user's or a server's: never translated.
-/// `failed` (kinds 1 and 3): the subtitle says what went wrong
-fn own(kind: i32, key: &str, title: &str, sub: &str, glyph: SharedString, failed: bool) -> SRow {
-    SRow { kind, key: key.into(), title: title.into(), subtitle: sub.into(), glyph, on: failed, value: 0.0 }
+/// `fault`: what went wrong, on a line of its own under the subtitle
+fn own(kind: i32, key: &str, title: &str, sub: &str, glyph: SharedString, fault: &str) -> SRow {
+    SRow { kind, key: key.into(), title: title.into(), subtitle: sub.into(), glyph, on: false, value: 0.0, fault: fault.into() }
 }
 fn h(t: &str) -> SRow {
     row(0, "", t, "", "".into(), false, 0.0)
@@ -399,7 +399,7 @@ fn credit_rows() -> Vec<SRow> {
     }
     let mut v = vec![h("Credits"), note("Cheip OS is made with people who port it to their phones, build apps, translate and test. Thank you!")];
     for p in people {
-        v.push(SRow { kind: 3, key: "".into(), title: p.who.into(), subtitle: p.did.into(), glyph: "".into(), on: false, value: 0.0 });
+        v.push(SRow { kind: 3, key: "".into(), title: p.who.into(), subtitle: p.did.into(), glyph: "".into(), on: false, value: 0.0, fault: "".into() });
     }
     v
 }
@@ -802,7 +802,7 @@ fn build(ui: &AppWindow, st: &State, page: &str) -> (String, Vec<SRow>) {
             let now = chrono::Local::now();
             let mut v: Vec<SRow> = st.store.data.accounts.iter().map(|a| {
                 let (status, failed) = crate::ctl_accounts::status(a, now);
-                own(1, &format!("nav:account:{}", a.id), &a.label, &format!("{}\n{status}", a.user), i.get_account_f(), failed)
+                own(1, &format!("nav:account:{}", a.id), &a.label, &if failed { a.user.clone() } else { format!("{}\n{status}", a.user) }, i.get_account_f(), if failed { &status } else { "" })
             }).collect();
             v.push(act("act:accadd", "Add account", "", i.get_plus()));
             v.push(note("Calendars on Fastmail, iCloud, Nextcloud and other servers with CalDAV. Their events show in the Calendar app"));
@@ -816,19 +816,21 @@ fn build(ui: &AppWindow, st: &State, page: &str) -> (String, Vec<SRow>) {
             };
             let (status, failed) = crate::ctl_accounts::status(a, chrono::Local::now());
             let mut v = vec![
-                own(3, "", &tr("Username"), &a.user, "".into(), false),
-                own(3, "", &tr("Server"), &a.server, "".into(), false),
-                own(3, "", &tr("Status"), &status, "".into(), failed),
-                act(&format!("{}{id}", crate::ctl_accounts::SYNC), "Sync now", "", i.get_sync()),
+                own(3, "", &tr("Username"), &a.user, "".into(), ""),
+                own(3, "", &tr("Server"), &a.server, "".into(), ""),
+                if failed { own(3, "", &tr("Status"), "", "".into(), &status) } else { own(3, "", &tr("Status"), &status, "".into(), "") },
+                // `on`: the wheel turns
+                SRow { on: crate::ctl_caldav::syncing(id), ..act(&format!("{}{id}", crate::ctl_accounts::SYNC), "Sync now", "", i.get_sync()) },
             ];
             v.extend(calendar_net_off());
-            let cals: Vec<SRow> = st.store.data.account_cals.iter().filter(|c| c.account == id).map(|c| own(3, "", &c.name, &if c.writable { String::new() } else { tr("Read only") }, i.get_calendar(), false)).collect();
+            let cals: Vec<SRow> = st.store.data.account_cals.iter().filter(|c| c.account == id).map(|c| own(3, "", &c.name, &if c.writable { String::new() } else { tr("Read only") }, i.get_calendar(), "")).collect();
             if !cals.is_empty() {
                 v.push(h("Calendars"));
                 v.extend(cals);
             }
             v.push(h("Account"));
-            v.push(danger(&format!("act:accask:{id}"), "Remove account", "Its events leave this phone"));
+            v.push(act(&format!("{}{id}", crate::ctl_accounts::PASS), "Change password", "", i.get_password()));
+            v.push(danger(&format!("{}{id}", crate::ctl_accounts::REMOVE), "Remove account", "Its events leave this phone"));
             (a.label.clone(), v)
         }
         "location" => ("Location".into(), vec![
@@ -1185,6 +1187,9 @@ pub fn push_page(ui: &AppWindow, st: &State, page: &str) {
     show(ui, st);
 }
 
+/// The entries of the main list
+const ENTRIES: [&str; 17] = ["network", "devices", "apps", "notifications", "battery", "storage", "sound", "display", "style", "a11y", "security", "accounts", "location", "android", "system", "update", "about"];
+
 /// Pages made of generated rows: their rows are searched one by one
 const GEN_PAGES: [&str; 16] = ["network", "devices", "apps", "notifications", "display", "nightlight", "security", "lockscreen", "accounts", "location", "system", "gestures", "datetime", "reset", "developer", "about"];
 /// Hand-made pages: searched by title and these words
@@ -1489,6 +1494,10 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
     s.on_open_page(with!(ui, st, |ui, s, page| {
         STACK.with(|k| *k.borrow_mut() = if page.is_empty() { vec![] } else { vec![page.to_string()] });
         ERASE_ARMED.with(|e| e.set(false));
+        // wide screens: the list marks it, also when it was not picked there
+        if ENTRIES.contains(&page.as_str()) {
+            ui.global::<Settings>().set_entry(page.clone());
+        }
         show(&ui, &s);
         if page.as_str() == "display" {
             apply_frame_rate(&ui, &s);
@@ -1557,7 +1566,9 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
             if let Some(st) = shared() {
                 crate::ctl_accounts::sync(&ui, &st, id);
             }
-        } else if let Some(id) = key.strip_prefix("act:accask:") {
+        } else if let Some(id) = key.strip_prefix(crate::ctl_accounts::PASS) {
+            crate::ctl_accounts::open_change(&ui, &s, id);
+        } else if let Some(id) = key.strip_prefix(crate::ctl_accounts::REMOVE) {
             crate::ctl_accounts::ask_remove(&ui, &s, id);
         } else if key == "act:devname" {
             let g = ui.global::<Settings>();

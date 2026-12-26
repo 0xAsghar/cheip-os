@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use slint::ComponentHandle;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Mutex};
+use std::sync::{mpsc, Mutex, MutexGuard};
 
 use crate::calcache::Item;
 use crate::calsync::{self, Applied, Change, Desk};
@@ -27,8 +27,41 @@ const STALE_AUTO: i64 = 1800;
 const WAIT_MS: u64 = 3000;
 
 static BUSY: AtomicBool = AtomicBool::new(false);
-/// Asked for while busy: account, and whether to say what goes wrong
-static AGAIN: Mutex<BTreeMap<String, bool>> = Mutex::new(BTreeMap::new());
+static TURNS: Mutex<Turns> = Mutex::new(Turns { now: BTreeSet::new(), again: BTreeMap::new(), held: BTreeSet::new() });
+
+/// Which accounts sync now, and which come after
+#[derive(Default)]
+struct Turns {
+    /// in the sync that runs
+    now: BTreeSet<String>,
+    /// asked for meanwhile: account, and whether to say what goes wrong
+    again: BTreeMap<String, bool>,
+    /// just added: not before their calendars' old files are gone
+    held: BTreeSet<String>,
+}
+
+impl Turns {
+    fn ask(&mut self, ids: Vec<String>, loud: bool) {
+        for id in ids {
+            *self.again.entry(id).or_default() |= loud;
+        }
+    }
+    /// Syncs, or will by itself
+    fn has(&self, id: &str) -> bool {
+        self.now.contains(id) || self.again.contains_key(id) || self.held.contains(id)
+    }
+    /// Those of `ids` that may sync, out of the accounts there are
+    fn ready(&self, ids: Vec<String>, accounts: &[Account]) -> Vec<String> {
+        ids.into_iter().filter(|id| !self.held.contains(id) && accounts.iter().any(|a| a.id == *id)).collect()
+    }
+    /// The next ones, and whether to say what goes wrong
+    fn next(&mut self, accounts: &[Account]) -> (Vec<String>, bool) {
+        let mut again = std::mem::take(&mut self.again);
+        let ids = self.ready(again.keys().cloned().collect(), accounts);
+        let loud = ids.iter().any(|id| again.remove(id) == Some(true));
+        (ids, loud)
+    }
+}
 
 /// From one message to the next
 const TOAST_MS: i64 = 3000;
@@ -41,6 +74,26 @@ const NO_PERM: &str = "The Network permission is off for Calendar in Settings > 
 
 pub fn busy() -> bool {
     BUSY.load(Ordering::SeqCst)
+}
+
+fn turns() -> MutexGuard<'static, Turns> {
+    TURNS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// This account syncs now, or is about to
+pub fn syncing(account: &str) -> bool {
+    turns().has(account)
+}
+
+/// No sync of this account until `release`
+pub fn hold(account: &str) {
+    turns().held.insert(account.into());
+}
+
+/// ...and its first one. Call it with the state free
+pub fn release(st: &Shared, account: &str) {
+    turns().held.remove(account);
+    sync_account(st, account, false);
 }
 
 fn standby() -> bool {
@@ -219,17 +272,23 @@ fn start(st: &Shared, ids: Vec<String>, loud: bool, must: bool) {
     }
     if BUSY.swap(true, Ordering::SeqCst) {
         if must {
-            let mut again = AGAIN.lock().unwrap_or_else(|e| e.into_inner());
-            for id in ids {
-                *again.entry(id).or_default() |= loud;
-            }
+            turns().ask(ids, loud);
         }
         return;
     }
-    let jobs: Vec<(Account, String)> = match st.try_borrow() {
-        Ok(s) => s.store.data.accounts.iter().filter(|a| ids.contains(&a.id)).filter_map(|a| Some((a.clone(), crate::accounts::pass(&a.id)?))).collect(),
+    let there: Vec<Account> = match st.try_borrow() {
+        Ok(s) => {
+            let ids = turns().ready(ids, &s.store.data.accounts);
+            s.store.data.accounts.iter().filter(|a| ids.contains(&a.id)).cloned().collect()
+        }
         Err(_) => Vec::new(),
     };
+    // removed meanwhile, or its turn comes by itself: nothing to say
+    if there.is_empty() {
+        BUSY.store(false, Ordering::SeqCst);
+        return;
+    }
+    let jobs: Vec<(Account, String)> = there.into_iter().filter_map(|a| crate::accounts::pass(&a.id).map(|p| (a, p))).collect();
     // the passwords are in the vault: still locked until the first unlock
     if jobs.is_empty() {
         BUSY.store(false, Ordering::SeqCst);
@@ -238,8 +297,10 @@ fn start(st: &Shared, ids: Vec<String>, loud: bool, must: bool) {
         }
         return;
     }
+    turns().now = jobs.iter().map(|(a, _)| a.id.clone()).collect();
     if let Some(ui) = controller::ui_handle() {
         crate::ctl_cal::show_busy(&ui);
+        crate::ctl_accounts::synced(&ui);
     }
     crate::bg(move || {
         let _end = End;
@@ -264,12 +325,15 @@ fn run(jobs: Vec<(Account, String)>, loud: bool) {
         }
         say(out.toasts);
         more.extend(out.more);
+        turns().now.remove(&a.id);
+        let _ = slint::invoke_from_event_loop(|| {
+            if let Some(ui) = controller::ui_handle() {
+                crate::ctl_accounts::synced(&ui);
+            }
+        });
     }
     // the second half of a move to another account
-    let mut again = AGAIN.lock().unwrap_or_else(|e| e.into_inner());
-    for id in more {
-        again.entry(id).or_default();
-    }
+    turns().ask(more.into_iter().collect(), false);
 }
 
 #[cfg(not(feature = "native"))]
@@ -280,15 +344,18 @@ struct End;
 
 impl Drop for End {
     fn drop(&mut self) {
+        // before the next one can start and write its own
+        turns().now.clear();
         BUSY.store(false, Ordering::SeqCst);
         let _ = slint::invoke_from_event_loop(|| {
             if let Some(ui) = controller::ui_handle() {
                 crate::ctl_cal::show_busy(&ui);
             }
-            let again = std::mem::take(&mut *AGAIN.lock().unwrap_or_else(|e| e.into_inner()));
-            let loud = again.values().any(|l| *l);
             if let Some(st) = controller::shared() {
-                start(&st, again.into_keys().collect(), loud, true);
+                let next = st.try_borrow().map(|s| turns().next(&s.store.data.accounts));
+                if let Ok((ids, loud)) = next {
+                    start(&st, ids, loud, true);
+                }
             }
             if let Some(ui) = controller::ui_handle() {
                 crate::ctl_accounts::synced(&ui);
@@ -506,6 +573,48 @@ mod tests {
         assert_eq!(t.next(9000, false), None);
         assert_eq!(t.next(100, true).as_deref(), Some("c"), "the clock was set back");
         assert_eq!(t.next(99000, true), None);
+    }
+
+    fn accounts(ids: &[&str]) -> Vec<Account> {
+        ids.iter().map(|id| Account { id: id.to_string(), cal: true, ..Default::default() }).collect()
+    }
+    fn ids(l: &[&str]) -> Vec<String> {
+        l.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn one_account_syncs_while_another_waits() {
+        let mut t = Turns { now: ids(&["a1"]).into_iter().collect(), ..Default::default() };
+        assert!(t.has("a1"));
+        assert!(!t.has("a2"), "a1's sync is not a2's");
+        t.ask(ids(&["a2"]), true);
+        t.ask(ids(&["a2"]), false);
+        assert!(t.has("a2"), "its turn comes");
+        t.now.clear();
+        assert_eq!(t.next(&accounts(&["a1", "a2"])), (ids(&["a2"]), true), "asked for out loud once is enough");
+        assert!(!t.has("a1"));
+        assert_eq!(t.next(&accounts(&["a1", "a2"])), (vec![], false));
+    }
+
+    #[test]
+    fn a_removed_account_has_no_turn() {
+        let mut t = Turns::default();
+        t.ask(ids(&["a1"]), true);
+        assert_eq!(t.next(&accounts(&["a2"])), (vec![], false));
+        // nor does its loudness go to another
+        t.ask(ids(&["a1"]), true);
+        t.ask(ids(&["a2"]), false);
+        assert_eq!(t.next(&accounts(&["a2"])), (ids(&["a2"]), false));
+    }
+
+    #[test]
+    fn a_new_account_waits_for_its_old_files_to_go() {
+        let mut t = Turns::default();
+        t.held.insert("a2".into());
+        assert_eq!(t.ready(ids(&["a1", "a2"]), &accounts(&["a1", "a2"])), ["a1"]);
+        assert!(t.has("a2"), "it syncs by itself, soon");
+        t.held.remove("a2");
+        assert_eq!(t.ready(ids(&["a1", "a2"]), &accounts(&["a1", "a2"])), ["a1", "a2"]);
     }
 
     #[test]

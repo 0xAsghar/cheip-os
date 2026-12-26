@@ -47,7 +47,9 @@ export struct CountryRow { cc: string, name: string, dial: string }
 export struct CityRow { city: string, time: string, diff: string, night: bool, home: bool }
 export struct LapRow { n: int, lap: string, total: string }
 // Riga di impostazioni: 0 titolo sezione, 1 pagina, 2 interruttore, 3 valore, 4 cursore, 5 scelta, 6 azione, 7 azione pericolosa, 8 testo
-export struct SRow { kind: int, key: string, title: string, subtitle: string, glyph: string, on: bool, value: float }
+export struct SRow { kind: int, key: string, title: string, subtitle: string, glyph: string, on: bool, value: float,
+    // what went wrong, in red under the subtitle
+    fault: string }
 export struct Swatch { id: int, label: string, primary: color, secondary: color, tertiary: color, selected: bool }
 
 export enum ScreenId { lock, home, switcher }
@@ -1057,6 +1059,13 @@ export global Settings {
     in property <[string]> acc-found;
     // email or username, server, password
     callback add-account(string, string, string);
+    // the same sheet for a new password of the account with this id ("":
+    // it adds one), and whose it is
+    in property <string> acc-change-id: "";
+    in property <string> acc-user;
+    in property <string> acc-server;
+    // id, password
+    callback change-password(string, string);
     // the hint for the email of a known provider ("" when not known)
     pure callback acc-hint(string) -> string;
     // closes the sheet and the question; a running check adds nothing
@@ -1067,6 +1076,9 @@ export global Settings {
     in property <string> acc-ask-text;
     callback remove-account(string);
     in-out property <string> page: "";
+    // wide screens: the entry of the list the page on the right belongs to
+    // (it stays while you go deeper: Network, then Wi-Fi)
+    in-out property <string> entry: "";
     // Lock screen setup: 1 choose a PIN, 2 a pattern; verify the current one first
     in-out property <int> lock-setup: 0;
     in-out property <bool> lock-setup-open: false;
