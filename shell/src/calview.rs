@@ -37,6 +37,19 @@ pub fn choices(d: &Data, own: &str) -> Vec<Choice> {
     std::iter::once(phone).chain(cals.map(|c| Choice { id: c.id.clone(), name: name(c), account: account_name(d, &c.account), color: c.color.clone() })).collect()
 }
 
+/// The calendar to show as picked for the event in the sheet. `own`: the
+/// one the event was in when the sheet opened (None: a new event). A picked
+/// one that is gone, hidden or read only by now is given up for its own, a
+/// new event's for this phone. Its own stays whatever became of it: another
+/// one here would move the event
+pub fn picked(d: &Data, id: &str, own: Option<&str>) -> Choice {
+    let all = choices(d, own.unwrap_or_default());
+    let find = |id: &str| all.iter().find(|c| c.id == id).cloned();
+    let own = own.unwrap_or_default();
+    // its calendar is gone: if the event is still there, it is on this phone
+    find(id).or_else(|| find(own)).unwrap_or_else(|| Choice { id: own.into(), ..all[0].clone() })
+}
+
 /// The calendar a new event starts in: the last one used, or this phone
 /// when that one is gone, hidden or read only by now
 pub fn last_choice(d: &Data) -> String {
@@ -155,6 +168,26 @@ mod tests {
         assert_eq!(ids(&choices(&d, "a1/c2")), ["", "a1/c1", "a1/c2", "a2/c4"], "read only meanwhile");
         assert_eq!(ids(&choices(&d, "a1/c1")), ["", "a1/c1", "a2/c4"], "not twice");
         assert_eq!(ids(&choices(&d, "a9/c9")), ["", "a1/c1", "a2/c4"]);
+    }
+
+    #[test]
+    fn a_picked_calendar_that_goes_away() {
+        let mut d = data();
+        let pick = |d: &Data, id: &str, own: Option<&str>| picked(d, id, own).id;
+        assert_eq!(picked(&d, "a2/c4", Some("a1/c1")), choices(&d, "")[2]);
+        assert_eq!(pick(&d, "", Some("a1/c1")), "", "the phone was picked");
+        // an event that is there goes back to its own, never to the phone
+        for gone in ["a1/c2", "a1/c3", "a9/c9"] {
+            assert_eq!(pick(&d, gone, Some("a1/c1")), "a1/c1", "{gone}");
+            assert_eq!(pick(&d, gone, None), "", "a new one: {gone}");
+        }
+        // its own stays, hidden, read only or gone: that is no move
+        for own in ["a1/c2", "a1/c3", "a9/c9"] {
+            assert_eq!(pick(&d, own, Some(own)), own);
+        }
+        assert_eq!(picked(&d, "a9/c9", Some("a9/c9")).name, "On this phone", "if the event is still there, it is here");
+        d.account_cals.clear();
+        assert_eq!(pick(&d, "a1/c1", Some("a1/c1")), "a1/c1");
     }
 
     #[test]

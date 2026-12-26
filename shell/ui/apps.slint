@@ -114,7 +114,7 @@ export component CalendarApp inherits Rectangle {
         title.text = e.title;
         root.ev-hour = e.h;
         root.ev-minute = e.m;
-        root.ev-remind = e.remind;
+        root.ev-remind = Cal.ev-remind;
         root.ev-day = e.day;
     }
 
@@ -251,15 +251,14 @@ export component CalendarApp inherits Rectangle {
             background: ct.pressed ? Theme.container-highest : Theme.container-high;
             Icon { x: 18px; d: Icons.calendar; size: 22px; tint: Theme.primary; }
             cl := Text { x: 54px; height: parent.height; vertical-alignment: center; text: @tr("Calendar"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 15px; }
-            for c in Cal.choices: HorizontalLayout {
-                visible: c.id == Cal.ev-cal;
+            HorizontalLayout {
                 x: cl.x + cl.width + 16px; width: parent.width - self.x - 20px; height: parent.height;
                 spacing: 8px; alignment: end;
-                if c.id != "": Rectangle { width: 10px; CalMark { size: 10px; server: c.color; behind: Theme.container-high; } }
+                if Cal.ev-choice.account != "": Rectangle { width: 10px; CalMark { size: 10px; server: Cal.ev-choice.color; behind: Theme.container-high; } }
                 VerticalLayout {
                     alignment: center;
-                    Text { text: c.name; horizontal-alignment: right; color: Theme.on-surface; font-family: Theme.body; font-size: 16px; font-weight: 500; overflow: elide; }
-                    if c.account != "": Text { text: c.account; horizontal-alignment: right; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; overflow: elide; }
+                    Text { text: Cal.ev-choice.name; horizontal-alignment: right; color: Theme.on-surface; font-family: Theme.body; font-size: 16px; font-weight: 500; overflow: elide; }
+                    if Cal.ev-choice.account != "": Text { text: Cal.ev-choice.account; horizontal-alignment: right; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; overflow: elide; }
                 }
             }
             ct := TouchArea { clicked => { title.leave(); Cal.choosing = true; } }
@@ -272,8 +271,7 @@ export component CalendarApp inherits Rectangle {
         Segmented {
             x: 16px; y: 252px + sheet.more; width: parent.width - 32px;
             items: ["None", "30 min", "1 hour", "2 hours"];
-            selected: root.ev-remind;
-            picked(i) => { root.ev-remind = i; }
+            selected <=> root.ev-remind;
         }
         HorizontalLayout {
             y: 320px + sheet.more; height: 52px; padding-left: 16px; padding-right: 16px; spacing: 12px; alignment: end;
@@ -281,7 +279,7 @@ export component CalendarApp inherits Rectangle {
             PillButton {
                 label: @tr("Save"); solid: true;
                 clicked => {
-                    Cal.save-event(Cal.editing, (root.ev-hour < 10 ? "0" : "") + root.ev-hour + ":" + (root.ev-minute < 10 ? "0" : "") + root.ev-minute, title.text, root.ev-remind, Cal.ev-cal);
+                    Cal.save-event(Cal.editing, (root.ev-hour < 10 ? "0" : "") + root.ev-hour + ":" + (root.ev-minute < 10 ? "0" : "") + root.ev-minute, title.text, root.ev-remind, Cal.ev-choice.id);
                     if (title.text != "") { Cal.editing = -2; }
                 }
             }
@@ -299,7 +297,7 @@ export component CalendarApp inherits Rectangle {
         ListView {
             x: 0; y: 68px; width: parent.width; height: min(root.height - 40px, 84px + Cal.choices.length * 64px) - 76px;
             for c in Cal.choices: Rectangle {
-                property <bool> on: c.id == Cal.ev-cal;
+                property <bool> on: c.id == Cal.ev-choice.id;
                 height: 64px;
                 Rectangle {
                     x: 12px; y: 2px; width: parent.width - 24px; height: 60px; border-radius: 20px;
@@ -312,7 +310,7 @@ export component CalendarApp inherits Rectangle {
                         if c.account != "": Text { text: c.account; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; overflow: elide; }
                     }
                     if parent.on: Icon { x: parent.width - 38px; d: Icons.check; size: 22px; tint: Theme.primary; }
-                    ca := TouchArea { clicked => { Cal.ev-cal = c.id; Cal.choosing = false; } }
+                    ca := TouchArea { clicked => { Cal.ev-choice = c; Cal.choosing = false; } }
                 }
             }
         }

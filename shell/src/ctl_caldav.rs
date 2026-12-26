@@ -396,6 +396,19 @@ pub fn add(s: &mut Store, cal: &str, date: &str, time: &str, title: &str, remind
     calsync::add_event(s, cal, date, time, title, remind, &zone(), &stamp())
 }
 
+/// The sheet's Save for a new event. False: it is on the phone, though
+/// `cal` was picked. The caller saves the store
+pub fn add_new(s: &mut Store, cal: &str, date: &str, time: &str, title: &str, remind: i32) -> bool {
+    let there = cal.is_empty() || add(s, cal, date, time, title, remind);
+    if there {
+        s.data.prefs.insert("cal_last".into(), cal.into());
+    }
+    if cal.is_empty() || !there {
+        s.add_event_full(date, time, title, remind);
+    }
+    there
+}
+
 /// The sheet's reminder choice for an event: one that is none of the
 /// choices shows as the first
 fn choice(e: &Event) -> usize {
@@ -403,10 +416,26 @@ fn choice(e: &Event) -> usize {
 }
 
 /// The sheet opens on this event, with this time and title. What is saved
-/// or deleted later is this one, whatever a sync does in the meantime
-pub fn open_event(s: &Store, id: i64, time: &str, title: &str) {
+/// or deleted later is this one, whatever a sync does in the meantime. Gives
+/// its calendar and reminder choice as they are in the store: the list may
+/// be older, and Save would take the difference for a change. None: the
+/// event is gone
+pub fn open_event(s: &Store, id: i64, time: &str, title: &str) -> Option<(String, i32)> {
     let e = s.data.events.iter().find(|e| e.id == id).map(|e| shown(e, time, title));
+    let now = e.as_ref().map(|e| (e.cal.clone(), choice(e) as i32));
     OPENED.with(|o| *o.borrow_mut() = e);
+    now
+}
+
+/// The sheet opens on a new event
+pub fn open_new() {
+    OPENED.with(|o| *o.borrow_mut() = None);
+}
+
+/// The calendar the event in the sheet was in when it opened. None: a new
+/// event
+pub fn opened_cal() -> Option<String> {
+    OPENED.with(|o| o.borrow().as_ref().map(|e| e.cal.clone()))
 }
 
 /// The event with what the list showed of it: that may be older
@@ -419,13 +448,18 @@ fn opened(id: i64) -> Option<Event> {
     OPENED.with(|o| o.borrow().clone()).filter(|e| e.id == id)
 }
 
+/// What the sheet says against the event it was opened on
+fn touched(was: &Event, time: &str, title: &str, remind: i32, cal: &str) -> Option<Change> {
+    let picked = remind.clamp(0, 3) as usize;
+    let remind = (choice(was) != picked).then(|| REMIND_MINUTES[picked]);
+    Change::touched(was, time, title, remind, cal)
+}
+
 /// The event sheet's Save. `cal`: the calendar chosen, "" on this phone
 pub fn save_event(id: i64, time: &str, title: &str, remind: i32, cal: &str) {
     // not there any more: `change` says so
     let Some(was) = opened(id) else { return change(None, Change::Delete, TRIES) };
-    let picked = remind.clamp(0, 3) as usize;
-    let remind = (choice(&was) != picked).then(|| REMIND_MINUTES[picked]);
-    if let Some(ch) = Change::touched(&was, time, title, remind, cal) {
+    if let Some(ch) = touched(&was, time, title, remind, cal) {
         change(Some(was), ch, TRIES);
     }
 }
@@ -630,6 +664,47 @@ mod tests {
         assert_eq!(shown(&e, "All day", "T").time, "00:00");
         open_event(&s, 99, "09:00", "Title");
         assert!(opened(id).is_none() && opened(99).is_none());
+    }
+
+    #[test]
+    fn the_sheet_opens_on_the_stored_event() {
+        let (mut s, _) = with_event();
+        // the list was drawn with the event in a1/c1, no reminder; a sync has
+        // put it back on the phone since, with one
+        let id = s.data.events[0].id;
+        let e = &mut s.data.events[0];
+        e.cal.clear();
+        e.href.clear();
+        e.remind = 60;
+        let (cal, remind) = open_event(&s, id, "09:00", "A").expect("it is there");
+        assert_eq!((cal.as_str(), remind), ("", 2));
+        let was = opened(id).unwrap();
+        assert_eq!(touched(&was, "09:00", "A", remind, &cal), None, "nothing was touched: no move");
+        assert_eq!(touched(&was, "09:00", "B", remind, &cal), Some(save_title("B")));
+        // gone: the list's own values stand
+        assert_eq!(open_event(&s, 99, "09:00", "A"), None);
+        open_event(&s, id, "09:00", "A");
+        assert_eq!(opened_cal().as_deref(), Some(""));
+        open_new();
+        assert_eq!(opened_cal(), None);
+    }
+
+    #[test]
+    fn the_last_calendar_is_one_that_took_the_event() {
+        let (mut s, _) = with_event();
+        let last = |s: &Store| s.data.prefs.get("cal_last").cloned();
+        s.data.account_cals[0].writable = false;
+        assert!(!add_new(&mut s, "a1/c1", "2026-12-28", "11:00", "New", 0));
+        assert_eq!(last(&s), None);
+        assert_eq!(s.data.events.last().unwrap().cal, "", "kept on the phone");
+        s.data.account_cals[0].writable = true;
+        assert!(add_new(&mut s, "a1/c1", "2026-12-28", "11:00", "New", 0));
+        assert_eq!(last(&s).as_deref(), Some("a1/c1"));
+        assert_eq!(s.data.events.last().unwrap().cal, "a1/c1");
+        assert!(!add_new(&mut s, "a9/c9", "2026-12-28", "11:00", "New", 0));
+        assert_eq!(last(&s).as_deref(), Some("a1/c1"));
+        assert!(add_new(&mut s, "", "2026-12-28", "11:00", "New", 0));
+        assert_eq!(last(&s).as_deref(), Some(""));
     }
 
     fn save_title(t: &str) -> Change {

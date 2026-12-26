@@ -2492,8 +2492,7 @@ pub(crate) fn next_reminder_at(d: &crate::store::Data, now: NaiveDateTime) -> Op
     let hidden = crate::calview::hidden(&d.account_cals);
     d.events
         .iter()
-        .filter(|e| !hidden.contains(e.cal.as_str()))
-        .filter(|e| e.remind > 0 && !e.reminded)
+        .filter(|e| e.remind > 0 && !e.reminded && !hidden.contains(e.cal.as_str()))
         .filter_map(|e| {
             let day = NaiveDate::parse_from_str(&e.date, "%Y-%m-%d").ok()?;
             let start = day.and_hms_opt(0, 0, 0)? + chrono::Duration::minutes(time_minutes(&e.time));
@@ -4144,21 +4143,15 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
         if id < 0 {
             let date = cal::iso(s.cal_year, s.cal_month, s.cal_sel);
             s.store.data.prefs.insert("cal_remind".into(), remind.clamp(0, 3).to_string());
-            let sent = !cal.is_empty() && crate::ctl_caldav::add(&mut s.store, &cal, &date, &time, &title, r);
-            if sent || cal.is_empty() {
-                s.store.data.prefs.insert("cal_last".into(), cal.to_string());
-            }
-            if !sent {
-                s.store.add_event_full(&date, &time, &title, r);
-            }
+            let there = crate::ctl_caldav::add_new(&mut s.store, &cal, &date, &time, &title, r);
             s.store.save();
             push_calendar(&ui, &s);
             drop(s);
-            if sent {
+            if there && !cal.is_empty() {
                 if let Some(st) = shared() {
                     crate::ctl_caldav::changed(&st);
                 }
-            } else if !cal.is_empty() {
+            } else if !there {
                 toast(&ui, "This calendar cannot be changed any more. The event is kept on this phone");
             }
             return;
@@ -4167,12 +4160,18 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
         crate::ctl_caldav::save_event(id as i64, &time, &title, remind, &cal);
     }));
     calg.on_open_event(with!(ui, st, |ui, s, e| {
-        crate::ctl_caldav::open_event(&s.store, e.id as i64, &e.time, &e.title);
-        ui.global::<Cal>().set_ev_cal(e.cal);
+        // the list may be older than the store: what it says of the calendar
+        // counts only when the event is gone
+        let (cal, remind) = crate::ctl_caldav::open_event(&s.store, e.id as i64, &e.time, &e.title).unwrap_or((e.cal.to_string(), e.remind));
+        let c = ui.global::<Cal>();
+        c.set_ev_remind(remind);
+        c.set_ev_choice(crate::CalChoice { id: cal.into(), ..Default::default() });
         crate::ctl_cal::push_accounts(&ui, &s.store.data);
     }));
     calg.on_open_new(with!(ui, st, |ui, s| {
-        ui.global::<Cal>().set_ev_cal(crate::calview::last_choice(&s.store.data).into());
+        crate::ctl_caldav::open_new();
+        let id = crate::calview::last_choice(&s.store.data).into();
+        ui.global::<Cal>().set_ev_choice(crate::CalChoice { id, ..Default::default() });
         crate::ctl_cal::push_accounts(&ui, &s.store.data);
     }));
     // an account's calendar: on the server too. A linked calendar's events

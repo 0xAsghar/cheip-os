@@ -436,15 +436,16 @@ export global Cal {
     in-out property <bool> choosing: false;
     // an event shown read only
     in-out property <bool> viewing: false;
-    // the calendar picked in the sheet ("" on this phone)
-    in-out property <string> ev-cal;
+    // the calendar picked in the sheet
+    in-out property <CalChoice> ev-choice;
+    // the reminder of the event the sheet opened on
+    in property <int> ev-remind;
     // the sheet opens on this event: save and delete mean it as it is now
     callback open-event(EventItem);
     // ...or on a new one, in the calendar last used
     callback open-new();
     // where an event can go: on this phone, then the accounts' calendars
     in property <[CalChoice]> choices;
-    in property <string> last-choice;
     // the accounts' calendars, and which are shown
     in property <[CalAccountItem]> accounts;
     callback set-shown(string, bool);
