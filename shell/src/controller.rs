@@ -2398,6 +2398,7 @@ pub fn push_calendar(ui: &AppWindow, st: &State) {
     let first = cal::first_column(y, m);
     let days = cal::days_in_month(y, m);
     let sel = st.cal_sel.min(days);
+    let busy = st.store.days_with_events(&format!("{y:04}-{m:02}-"));
     let cells = (1..=days)
         .map(|d| {
             let slot = first + d - 1;
@@ -2408,7 +2409,7 @@ pub fn push_calendar(ui: &AppWindow, st: &State) {
                 in_month: true,
                 today: NaiveDate::from_ymd_opt(y, m, d) == Some(st.today),
                 selected: d == sel,
-                has_events: st.store.has_events(&cal::iso(y, m, d)),
+                has_events: busy[d as usize],
             }
         })
         .collect();
@@ -2426,9 +2427,7 @@ pub fn push_calendar(ui: &AppWindow, st: &State) {
         let d = NaiveDate::parse_from_str(&e.date, "%Y-%m-%d").ok();
         let start = d.and_then(|d| d.and_hms_opt(0, 0, 0)).map(|t| t + chrono::Duration::minutes(time_minutes(&e.time)));
         let tm = time_minutes(&e.time);
-        // a linked or an account's calendar: with its name
-        let (links, cals) = (&st.store.data.cal_links, &st.store.data.account_cals);
-        let source = links.iter().find(|l| l.id == e.cal).map(|l| l.name.clone()).or_else(|| cals.iter().find(|c| c.id == e.cal).map(|c| c.name.clone())).unwrap_or_default();
+        let account = st.store.data.account_cals.iter().find(|c| c.id == e.cal);
         EventItem {
             id: e.id as i32,
             h: (tm / 60) as i32,
@@ -2439,7 +2438,11 @@ pub fn push_calendar(ui: &AppWindow, st: &State) {
             place: e.place.clone().into(),
             readonly: st.store.event_readonly(&e),
             cal: e.cal.clone().into(),
-            source: source.into(),
+            // a linked or an account's calendar: with its name
+            source: crate::calview::source(&st.store.data, &e.cal).into(),
+            from_account: account.is_some(),
+            color: crate::ctl_cal::color(account.map_or("", |c| &c.color)),
+            repeats: e.repeats,
             title: e.title.into(),
             remind: REMIND_MINUTES.iter().position(|m| *m == e.remind).unwrap_or(0) as i32,
             remind_label: remind_label(e.remind).into(),
@@ -2460,6 +2463,7 @@ pub fn push_calendar(ui: &AppWindow, st: &State) {
     c.set_on_today(y == st.today.year() && m == st.today.month() && sel == st.today.day());
     let def = st.store.data.prefs.get("cal_remind").and_then(|v| v.parse().ok()).unwrap_or(1);
     c.set_default_remind(def);
+    crate::ctl_cal::push_accounts(ui, &st.store.data);
 }
 
 /// Reminder choices, in minutes (0: none)
@@ -2480,10 +2484,15 @@ fn time_minutes(t: &str) -> i64 {
 }
 
 /// The next calendar reminder still to be shown (Unix seconds)
-pub fn next_reminder(events: &[crate::store::Event]) -> Option<i64> {
-    let now = Local::now().naive_local();
-    events
+pub fn next_reminder(d: &crate::store::Data) -> Option<i64> {
+    next_reminder_at(d, Local::now().naive_local())
+}
+
+pub(crate) fn next_reminder_at(d: &crate::store::Data, now: NaiveDateTime) -> Option<i64> {
+    let hidden = crate::calview::hidden(&d.account_cals);
+    d.events
         .iter()
+        .filter(|e| !hidden.contains(e.cal.as_str()))
         .filter(|e| e.remind > 0 && !e.reminded)
         .filter_map(|e| {
             let day = NaiveDate::parse_from_str(&e.date, "%Y-%m-%d").ok()?;
@@ -2495,15 +2504,12 @@ pub fn next_reminder(events: &[crate::store::Event]) -> Option<i64> {
         .min()
 }
 
-/// Every minute: events whose reminder time came (and not started yet more
-/// than a minute ago) ring once, like Google Calendar
-fn calendar_reminders(ui: &AppWindow) {
-    let Some(st) = shared() else { return };
-    let Ok(mut s) = st.try_borrow_mut() else { return };
-    let now = Local::now().naive_local();
+/// The reminders whose time came, title and text: each is given once
+pub(crate) fn due_reminders(d: &mut crate::store::Data, now: NaiveDateTime) -> Vec<(String, String)> {
+    let hidden = crate::calview::hidden(&d.account_cals);
     let mut due = Vec::new();
-    for e in s.store.data.events.iter_mut() {
-        if e.remind <= 0 || e.reminded {
+    for e in d.events.iter_mut() {
+        if e.remind <= 0 || e.reminded || hidden.contains(e.cal.as_str()) {
             continue;
         }
         let Some(start) = NaiveDate::parse_from_str(&e.date, "%Y-%m-%d").ok().and_then(|d| d.and_hms_opt(0, 0, 0)).map(|t| t + chrono::Duration::minutes(time_minutes(&e.time))) else { continue };
@@ -2518,6 +2524,15 @@ fn calendar_reminders(ui: &AppWindow) {
             e.reminded = true;
         }
     }
+    due
+}
+
+/// Every minute: events whose reminder time came (and not started yet more
+/// than a minute ago) ring once, like Google Calendar
+fn calendar_reminders(ui: &AppWindow) {
+    let Some(st) = shared() else { return };
+    let Ok(mut s) = st.try_borrow_mut() else { return };
+    let due = due_reminders(&mut s.store.data, Local::now().naive_local());
     if due.is_empty() {
         return;
     }
@@ -4130,6 +4145,9 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
             let date = cal::iso(s.cal_year, s.cal_month, s.cal_sel);
             s.store.data.prefs.insert("cal_remind".into(), remind.clamp(0, 3).to_string());
             let sent = !cal.is_empty() && crate::ctl_caldav::add(&mut s.store, &cal, &date, &time, &title, r);
+            if sent || cal.is_empty() {
+                s.store.data.prefs.insert("cal_last".into(), cal.to_string());
+            }
             if !sent {
                 s.store.add_event_full(&date, &time, &title, r);
             }
@@ -4148,8 +4166,14 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
         drop(s);
         crate::ctl_caldav::save_event(id as i64, &time, &title, remind, &cal);
     }));
-    calg.on_open_event(with!(ui, st, |_ui, s, e| {
+    calg.on_open_event(with!(ui, st, |ui, s, e| {
         crate::ctl_caldav::open_event(&s.store, e.id as i64, &e.time, &e.title);
+        ui.global::<Cal>().set_ev_cal(e.cal);
+        crate::ctl_cal::push_accounts(&ui, &s.store.data);
+    }));
+    calg.on_open_new(with!(ui, st, |ui, s| {
+        ui.global::<Cal>().set_ev_cal(crate::calview::last_choice(&s.store.data).into());
+        crate::ctl_cal::push_accounts(&ui, &s.store.data);
     }));
     // an account's calendar: on the server too. A linked calendar's events
     // go with the calendar only

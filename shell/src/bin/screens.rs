@@ -211,6 +211,125 @@ fn account_shots(ctx: &mut Ctx, ui: &AppWindow) {
     snap("settings-account-syncing", 800);
 }
 
+/// Accounts in the Calendar: their events, the event sheet with its
+/// calendars, a series read only, and the switches in Other calendars
+fn calendar_account_shots(ctx: &mut Ctx, ui: &AppWindow, st: &controller::Shared) {
+    use cheip_shell::{caldav::RemoteCal, ics::IcsEvent, store::Account};
+    let window = ctx.window.clone();
+    let tap = |ctx: &Ctx, x: f32, y: f32| {
+        let position = slint::LogicalPosition::new(x, y);
+        window.dispatch_event(WindowEvent::PointerPressed { position, button: slint::platform::PointerEventButton::Left });
+        // a list that scrolls waits to see if it is a drag
+        ctx.advance(200);
+        window.dispatch_event(WindowEvent::PointerReleased { position, button: slint::platform::PointerEventButton::Left });
+    };
+    let add = |label: &str, user: &str, cals: &[(&str, bool, &str)]| {
+        let mut s = st.borrow_mut();
+        let id = s.store.add_account(Account { kind: "caldav".into(), label: label.into(), user: user.into(), server: "https://dav.example.org/".into(), cal: true, ..Default::default() });
+        let cals: Vec<RemoteCal> = cals.iter().map(|(n, w, c)| RemoteCal { href: format!("https://dav.example.org/{id}/{n}/"), name: n.to_string(), writable: *w, color: c.to_string(), ..Default::default() }).collect();
+        let _ = s.store.set_account_cals(&id, &cals);
+        let ids: Vec<String> = s.store.data.account_cals.iter().filter(|c| c.account == id).map(|c| c.id.clone()).collect();
+        ids
+    };
+    let ev = |n: &str, date: &str, time: &str, end: &str, title: &str, place: &str, repeats: bool| {
+        (format!("https://dav.example.org/{n}{date}.ics"), IcsEvent { uid: n.into(), date: date.into(), time: time.into(), end: end.into(), title: title.into(), place: place.into(), alarm: (n == "lunch").then_some(30), repeats, ..Default::default() })
+    };
+    // no account and no link yet
+    let links = std::mem::take(&mut st.borrow_mut().store.data.cal_links);
+    ui.global::<Cal>().set_import_open(false);
+    ui.global::<Cal>().invoke_open_links();
+    ctx.advance(800);
+    ctx.shot("other-calendars-empty");
+    st.borrow_mut().store.data.cal_links = links;
+    let cals = add("Fastmail", "ada@example.org", &[("Personal", true, "#3a86ff"), ("Team", false, "#e76f51")]);
+    {
+        let mut s = st.borrow_mut();
+        let mut own = vec![ev("lunch", "2027-03-10", "12:30", "13:30", "Lunch with Grace", "Riverside Cafe", false)];
+        own.extend(["2027-03-10", "2027-03-17", "2027-03-24"].map(|d| ev("yoga", d, "08:00", "09:00", "Yoga", "", true)));
+        s.store.set_account_events(&cals[0], &own);
+        s.store.set_account_events(&cals[1], &[ev("review", "2027-03-10", "15:00", "16:00", "Quarterly review", "Room 2", false)]);
+        controller::push_calendar(ui, &s);
+    }
+    let cal = ui.global::<Cal>();
+    let sz = ui.window().size().to_logical(ui.window().scale_factor());
+    // the card number `n` of the day
+    let card = |ctx: &Ctx, n: f32| {
+        if sz.width > sz.height {
+            tap(ctx, sz.width * 0.55 + 100.0, 76.0 + 50.0 + 36.0 + n * 80.0);
+        } else {
+            let rows = ui.global::<Cal>().get_cells().iter().map(|c| c.row).max().unwrap_or(4) + 1;
+            tap(ctx, 180.0, 124.0 + rows as f32 * 46.0 + 10.0 + 50.0 + 36.0 + n * 80.0);
+        }
+    };
+    cal.set_links_open(false);
+    cal.invoke_today();
+    (0..4).for_each(|_| cal.invoke_next_month());
+    cal.invoke_select(10);
+    for (theme, tail) in [(0, ""), (1, "-light")] {
+        ui.global::<Style>().invoke_set_theme(theme);
+        let snap = |ctx: &mut Ctx, name: &str| {
+            ctx.advance(800);
+            ctx.shot(&format!("{name}{tail}"));
+        };
+        snap(ctx, "calendar-account");
+        card(ctx, 1.0);
+        snap(ctx, "calendar-editor");
+        cal.set_choosing(true);
+        snap(ctx, "calendar-editor-picker");
+        cal.set_choosing(false);
+        ctx.advance(400);
+        // the title written in: the keyboard is open
+        let sheet = 396.0 + if sz.width >= 600.0 { 0.0 } else { 68.0 };
+        tap(ctx, 120.0, sz.height - f32::min(sheet, sz.height - 40.0) + 114.0);
+        snap(ctx, "calendar-editor-keyboard");
+        cal.set_editing(-2);
+        window.dispatch_event(WindowEvent::KeyPressed { text: slint::platform::Key::Escape.into() });
+        snap(ctx, "calendar-editor-closed");
+        card(ctx, 0.0);
+        snap(ctx, "calendar-repeating-view");
+        cal.set_viewing(false);
+        cal.invoke_open_links();
+        snap(ctx, "other-calendars-accounts");
+        cal.set_links_open(false);
+    }
+    // more accounts: the same names again, long ones, no colour
+    let more = add("cloud.example.org", "ada", &[("Personal", true, ""), ("School holidays and trips of the whole family", true, "#ffd60a"), ("Birthdays", true, "#101010"), ("Work", true, "#f5f5f5"), ("Garden", true, "#2a9d8f"), ("Music", true, "#8338ec")]);
+    {
+        let mut s = st.borrow_mut();
+        s.store.set_account_events(&more[0], &[ev("call", "2027-03-10", "07:45", "08:00", "Call the dentist", "", false)]);
+        s.store.set_account_events(&more[1], &[ev("trip", "2027-03-10", "07:30", "16:00", "Museum trip", "City museum", false)]);
+        controller::push_calendar(ui, &s);
+    }
+    for (theme, tail) in [(1, "-light"), (0, "")] {
+        ui.global::<Style>().invoke_set_theme(theme);
+        let snap = |ctx: &mut Ctx, name: &str| {
+            ctx.advance(800);
+            ctx.shot(&format!("{name}{tail}"));
+        };
+        snap(ctx, "calendar-two-accounts");
+        card(ctx, 0.0);
+        snap(ctx, "calendar-editor-long-name");
+        cal.set_choosing(true);
+        snap(ctx, "calendar-picker-many");
+        cal.set_choosing(false);
+        cal.set_editing(-2);
+        cal.invoke_open_links();
+        snap(ctx, "other-calendars-many");
+        cal.set_links_open(false);
+    }
+    // two calendars off: their events go
+    cal.invoke_set_shown(cals[0].as_str().into(), false);
+    cal.invoke_set_shown(more[1].as_str().into(), false);
+    ctx.advance(800);
+    ctx.shot("calendar-hidden");
+    cal.invoke_open_links();
+    ctx.advance(800);
+    ctx.shot("other-calendars-hidden");
+    cal.invoke_open_accounts();
+    ctx.advance(1200);
+    ctx.shot("calendar-to-settings");
+}
+
 fn main() {
     let out = std::env::args().nth(1).unwrap_or_else(|| "screens".into());
     std::fs::create_dir_all(&out).unwrap();
@@ -510,6 +629,7 @@ fn main() {
         c.set_import_open(true);
         ctx.advance(800);
         ctx.shot("calendar-import");
+        calendar_account_shots(&mut ctx, &ui, &st);
         return;
     }
     // CHEIP_ONLY=camera: the camera with a sample picture, three lenses

@@ -720,22 +720,39 @@ impl Store {
         self.data.events.len() != n
     }
 
+    /// The events to draw: all but those of hidden calendars
+    fn drawn(&self) -> impl Iterator<Item = &Event> {
+        let hidden = crate::calview::hidden(&self.data.account_cals);
+        self.data.events.iter().filter(move |e| !hidden.contains(e.cal.as_str()))
+    }
+
     /// The next events from this date on (date, time order)
     pub fn upcoming(&self, from: &str, n: usize) -> Vec<Event> {
-        let mut v: Vec<Event> = self.data.events.iter().filter(|e| e.date.as_str() >= from).cloned().collect();
-        v.sort_by(|a, b| (a.date.as_str(), a.time.as_str()).cmp(&(b.date.as_str(), b.time.as_str())));
-        v.truncate(n);
-        v
+        // only the first few are kept on the way: accounts bring thousands
+        let mut v: Vec<&Event> = Vec::with_capacity(n + 1);
+        for e in self.drawn().filter(|e| e.date.as_str() >= from) {
+            let after = |x: &&Event| (x.date.as_str(), x.time.as_str()) <= (e.date.as_str(), e.time.as_str());
+            v.insert(v.partition_point(after), e);
+            v.truncate(n);
+        }
+        v.into_iter().cloned().collect()
     }
 
     pub fn events_on(&self, date: &str) -> Vec<Event> {
-        let mut v: Vec<Event> = self.data.events.iter().filter(|e| e.date == date).cloned().collect();
+        let mut v: Vec<Event> = self.drawn().filter(|e| e.date == date).cloned().collect();
         v.sort_by(|a, b| a.time.cmp(&b.time));
         v
     }
 
-    pub fn has_events(&self, date: &str) -> bool {
-        self.data.events.iter().any(|e| e.date == date)
+    /// The days (1 to 31) of a month ("YYYY-MM-") with something on
+    pub fn days_with_events(&self, month: &str) -> [bool; 32] {
+        let mut days = [false; 32];
+        for e in self.drawn() {
+            if let Some(on) = e.date.strip_prefix(month).and_then(|d| d.parse::<usize>().ok()).and_then(|d| days.get_mut(d)) {
+                *on = true;
+            }
+        }
+        days
     }
 
     /// The contact that has this number, among all its numbers
@@ -1460,8 +1477,8 @@ mod tests {
         s.add_event("2026-11-25", "18:00", "Spesa");
         let v = s.events_on("2026-11-25");
         assert_eq!(v[0].title, "Spesa");
-        assert!(s.has_events("2026-11-25"));
-        assert!(!s.has_events("2026-11-26"));
+        let days = s.days_with_events("2026-11-");
+        assert!(days[25] && !days[26]);
     }
 
     #[test]

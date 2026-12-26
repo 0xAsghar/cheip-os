@@ -19,6 +19,7 @@ pub mod dav;
 pub mod caldav;
 pub mod calcache;
 pub mod accounts;
+pub mod calview;
 pub mod controller;
 pub mod ctl_cal;
 pub mod calsync;

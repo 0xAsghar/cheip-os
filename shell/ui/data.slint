@@ -11,10 +11,17 @@ export struct NotifItem { id: int, app: string, app-id: string, glyph: string, t
 export struct ToggleItem { id: string, label: string, glyph: string, on: bool }
 export struct RecentItem { id: string, name: string, glyph: string, mem: int, state: string, android: bool, shot: image, has-shot: bool }
 export struct DayCell { n: int, col: int, row: int, in-month: bool, today: bool, selected: bool, has-events: bool }
-// readonly: from a calendar link (source: its name); end: "" when not known
-export struct EventItem { id: int, h: int, m: int, time: string, title: string, remind: int, remind-label: string, day: string, past: bool, end: string, all-day: bool, place: string, readonly: bool, source: string, cal: string }
+// readonly: from a calendar link, or an account's event that only the server
+// can change; source: the name of its calendar; end: "" when not known;
+// color: the server's (see Cal.mark), when from-account
+export struct EventItem { id: int, h: int, m: int, time: string, title: string, remind: int, remind-label: string, day: string, past: bool, end: string, all-day: bool, place: string, readonly: bool, source: string, cal: string, from-account: bool, color: color, repeats: bool }
 // a calendar added by its link: status is when it was updated, or what went wrong
 export struct CalLinkItem { id: string, name: string, host: string, status: string, failed: bool, events: int }
+// a calendar an event can be put in: "" is this phone, with no account
+export struct CalChoice { id: string, name: string, account: string, color: color }
+// an account's calendars, each shown in the Calendar or not
+export struct CalShownItem { id: string, name: string, color: color, shown: bool, readonly: bool }
+export struct CalAccountItem { name: string, cals: [CalShownItem] }
 // one line of a checklist: idx is its place in the note (for edits)
 export struct CheckRow { idx: int, text: string, done: bool }
 export struct NoteItem { id: int, title: string, body: string, pinned: bool, col: int, row: int, checklist: bool, preview: [CheckRow], more: int }
@@ -421,8 +428,31 @@ export global Cal {
     callback today();
     callback select(int);
     callback add-event(string, string);
+    // What is open over the month, innermost last. Here for the back key
+    // event sheet: -2 closed, -1 new, or the id being edited
+    in-out property <int> editing: -2;
+    // ...with the time or the calendar being picked
+    in-out property <bool> picking: false;
+    in-out property <bool> choosing: false;
+    // an event shown read only
+    in-out property <bool> viewing: false;
+    // the calendar picked in the sheet ("" on this phone)
+    in-out property <string> ev-cal;
     // the sheet opens on this event: save and delete mean it as it is now
     callback open-event(EventItem);
+    // ...or on a new one, in the calendar last used
+    callback open-new();
+    // where an event can go: on this phone, then the accounts' calendars
+    in property <[CalChoice]> choices;
+    in property <string> last-choice;
+    // the accounts' calendars, and which are shown
+    in property <[CalAccountItem]> accounts;
+    callback set-shown(string, bool);
+    // Settings > Accounts
+    callback open-accounts();
+    // a server's colour, made to be seen on the second one; the third when
+    // the server gave none
+    pure callback mark(color, color, color) -> color;
     // id (-1 new), time, title, reminder index, calendar ("" on this phone)
     callback save-event(int, string, string, int, string);
     callback delete-event(int);

@@ -470,6 +470,12 @@ export component AppWindow inherits Window {
             if ((Shell.app-id == "music" || Shell.app-id == "radio") && Audio.full) { Audio.full = false; return; }
             if (Shell.app-id == "radio" && Radio.pod-open) { Radio.pod-open = false; return; }
             if (Shell.app-id == "weather" && Weather.adding) { Weather.adding = false; return; }
+            if (Shell.app-id == "calendar" && Cal.import-open) { Cal.import-cancel(); return; }
+            if (Shell.app-id == "calendar" && Cal.links-open) { Cal.links-open = false; return; }
+            if (Shell.app-id == "calendar" && Cal.viewing) { Cal.viewing = false; return; }
+            if (Shell.app-id == "calendar" && Cal.choosing) { Cal.choosing = false; return; }
+            if (Shell.app-id == "calendar" && Cal.picking) { Cal.picking = false; return; }
+            if (Shell.app-id == "calendar" && Cal.editing > -2) { Cal.editing = -2; return; }
             if (Shell.app-id == "code" && CodeG.naming > 0) { CodeG.naming = 0; return; }
             if (Shell.app-id == "code" && CodeG.ask-close >= 0) { CodeG.ask-close = -1; return; }
             if (Shell.app-id == "code" && CodeG.panel > 0) { CodeG.panel = 0; return; }

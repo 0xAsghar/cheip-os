@@ -12,14 +12,15 @@
 //! interface thread; the network goes through `perms.rs`.
 
 use chrono::{Duration, Local, NaiveDate};
-use slint::ComponentHandle;
+use slint::{ComponentHandle, Model};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::controller::{self, Shared};
 use crate::with;
 use crate::i18n::tr;
-use crate::store::CalLink;
-use crate::{AppWindow, Cal, CalLinkItem};
+use crate::calview;
+use crate::store::{CalLink, Data};
+use crate::{AppWindow, Cal, CalAccountItem, CalChoice, CalLinkItem, CalShownItem};
 
 /// A link's events from this many days back...
 const PAST_DAYS: i64 = 90;
@@ -80,6 +81,52 @@ pub fn push(ui: &AppWindow, st: &crate::controller::State) {
         })
         .collect();
     ui.global::<Cal>().set_links(controller::model(items));
+}
+
+/// A server's colour for the interface; transparent when there is none
+/// (`Cal.mark` puts a Theme colour in its place)
+pub fn color(hex: &str) -> slint::Color {
+    calview::rgb(hex).map(|[r, g, b]| slint::Color::from_rgb_u8(r, g, b)).unwrap_or_default()
+}
+
+/// The accounts' calendars: the switches in "Other calendars", and where the
+/// event in the sheet can go. A list that is the same stays as it is: the
+/// one on screen is not made again at every sync
+pub fn push_accounts(ui: &AppWindow, d: &Data) {
+    let c = ui.global::<Cal>();
+    let accounts: Vec<(String, Vec<CalShownItem>)> = d
+        .accounts
+        .iter()
+        .filter(|a| a.cal)
+        .map(|a| {
+            let cals = d.account_cals.iter().filter(|c| c.account == a.id);
+            let cals = cals.map(|c| CalShownItem { id: c.id.clone().into(), name: calview::name(c).into(), color: color(&c.color), shown: c.shown, readonly: !c.writable });
+            (calview::account_name(d, &a.id), cals.collect())
+        })
+        .collect();
+    let old = c.get_accounts();
+    let same = old.row_count() == accounts.len() && old.iter().zip(&accounts).all(|(o, (name, cals))| o.name.as_str() == name && o.cals.iter().eq(cals.iter().cloned()));
+    if !same {
+        c.set_accounts(controller::model(accounts.into_iter().map(|(name, cals)| CalAccountItem { name: name.into(), cals: controller::model(cals) }).collect()));
+    }
+    let choices: Vec<CalChoice> = calview::choices(d, &c.get_ev_cal())
+        .into_iter()
+        .map(|c| CalChoice { id: c.id.into(), name: c.name.into(), account: c.account.into(), color: color(&c.color) })
+        .collect();
+    if !c.get_choices().iter().eq(choices.iter().cloned()) {
+        c.set_choices(controller::model(choices));
+    }
+    c.set_last_choice(calview::last_choice(d).into());
+}
+
+/// A calendar's switch, in the list that is on screen: made again, the
+/// switch would jump
+fn show_switch(ui: &AppWindow, id: &str, on: bool) {
+    for a in ui.global::<Cal>().get_accounts().iter() {
+        if let Some((i, item)) = a.cals.iter().enumerate().find(|(_, c)| c.id == id) {
+            a.cals.set_row_data(i, CalShownItem { shown: on, ..item });
+        }
+    }
 }
 
 /// The text of an .ics file or answer: UTF-8, or Latin-1 when it is not
@@ -404,8 +451,40 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
         PENDING.with(|p| p.borrow_mut().clear());
         ui.global::<Cal>().set_import_open(false);
     }));
+    c.on_mark(|server, behind, none| {
+        let rgb = |c: slint::Color| [c.red(), c.green(), c.blue()];
+        if server.alpha() == 0 {
+            return none;
+        }
+        let [r, g, b] = calview::readable(rgb(server), rgb(behind));
+        slint::Color::from_rgb_u8(r, g, b)
+    });
+    c.on_set_shown(with!(ui, st, |ui, s, id, on| {
+        let Some(cal) = s.store.data.account_cals.iter_mut().find(|c| c.id == id.as_str()) else { return };
+        cal.shown = on;
+        let account = cal.account.clone();
+        s.store.save();
+        show_switch(&ui, &id, on);
+        controller::push_calendar(&ui, &s);
+        drop(s);
+        // a hidden calendar is not read from the server: what it missed
+        if on {
+            if let Some(st) = controller::shared() {
+                crate::ctl_caldav::sync_account(&st, &account, false);
+            }
+        }
+    }));
+    c.on_open_accounts({
+        let w = ui.as_weak();
+        move || {
+            let Some(ui) = w.upgrade() else { return };
+            ui.global::<Cal>().set_links_open(false);
+            controller::open_settings_page(&ui, "accounts");
+        }
+    });
     c.on_open_links(with!(ui, st, |ui, s| {
         push(&ui, &s);
+        push_accounts(&ui, &s.store.data);
         ui.global::<Cal>().set_links_open(true);
     }));
 }
