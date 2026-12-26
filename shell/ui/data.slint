@@ -12,7 +12,7 @@ export struct ToggleItem { id: string, label: string, glyph: string, on: bool }
 export struct RecentItem { id: string, name: string, glyph: string, mem: int, state: string, android: bool, shot: image, has-shot: bool }
 export struct DayCell { n: int, col: int, row: int, in-month: bool, today: bool, selected: bool, has-events: bool }
 // readonly: from a calendar link (source: its name); end: "" when not known
-export struct EventItem { id: int, h: int, m: int, time: string, title: string, remind: int, remind-label: string, day: string, past: bool, end: string, all-day: bool, place: string, readonly: bool, source: string }
+export struct EventItem { id: int, h: int, m: int, time: string, title: string, remind: int, remind-label: string, day: string, past: bool, end: string, all-day: bool, place: string, readonly: bool, source: string, cal: string }
 // a calendar added by its link: status is when it was updated, or what went wrong
 export struct CalLinkItem { id: string, name: string, host: string, status: string, failed: bool, events: int }
 // one line of a checklist: idx is its place in the note (for edits)
@@ -419,8 +419,10 @@ export global Cal {
     callback today();
     callback select(int);
     callback add-event(string, string);
-    // id (-1 new), time, title, reminder index
-    callback save-event(int, string, string, int);
+    // the sheet opens on this event: save and delete mean it as it is now
+    callback open-event(EventItem);
+    // id (-1 new), time, title, reminder index, calendar ("" on this phone)
+    callback save-event(int, string, string, int, string);
     callback delete-event(int);
     // Other calendars: added by their link, and .ics files
     in property <[CalLinkItem]> links;

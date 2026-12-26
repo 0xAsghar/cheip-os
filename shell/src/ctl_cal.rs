@@ -25,8 +25,8 @@ use crate::{AppWindow, Cal, CalLinkItem};
 const PAST_DAYS: i64 = 90;
 /// ...to this many ahead
 const AHEAD_DAYS: i64 = 400;
-/// Most events kept from one link
-const MAX_LINK_EVENTS: usize = 3000;
+/// Most events kept from one link, or shown from an account's calendar
+pub const MAX_LINK_EVENTS: usize = 3000;
 /// A file or a link's answer bigger than this is not read
 const MAX_BYTES: u64 = 8 << 20;
 /// Links refresh when the Calendar opens after this many seconds...
@@ -44,8 +44,8 @@ fn now() -> i64 {
     Local::now().timestamp()
 }
 
-/// The window of dates a link keeps
-fn window(today: NaiveDate) -> (NaiveDate, NaiveDate) {
+/// The window of dates a link or an account's calendar keeps
+pub fn window(today: NaiveDate) -> (NaiveDate, NaiveDate) {
     (today - Duration::days(PAST_DAYS), today + Duration::days(AHEAD_DAYS))
 }
 
@@ -227,6 +227,11 @@ fn keep_url(_id: &str, _url: Option<&str>) -> bool {
     false
 }
 
+/// Links or accounts are being updated: the Calendar's sync button turns off
+pub fn show_busy(ui: &AppWindow) {
+    ui.global::<Cal>().set_syncing(BUSY.load(Ordering::SeqCst) || crate::ctl_caldav::busy());
+}
+
 /// Refresh the links older than `older` seconds (0: all). `loud`: say so
 /// when one fails, or when the vault is still locked
 pub fn refresh(st: &Shared, older: i64, loud: bool) {
@@ -253,7 +258,7 @@ pub fn refresh(st: &Shared, older: i64, loud: bool) {
         return;
     }
     if let Some(ui) = controller::ui_handle() {
-        ui.global::<Cal>().set_syncing(true);
+        show_busy(&ui);
     }
     let today = Local::now().date_naive();
     crate::bg(move || {
@@ -273,7 +278,7 @@ pub fn refresh(st: &Shared, older: i64, loud: bool) {
         let _ = slint::invoke_from_event_loop(move || {
             BUSY.store(false, Ordering::SeqCst);
             let (Some(ui), Some(st)) = (controller::ui_handle(), controller::shared()) else { return };
-            ui.global::<Cal>().set_syncing(false);
+            show_busy(&ui);
             let Ok(mut s) = st.try_borrow_mut() else { return };
             let mut failed = None;
             for (id, r) in done {
@@ -316,9 +321,11 @@ pub fn refresh(st: &Shared, older: i64, loud: bool) {
     });
 }
 
-/// The Calendar opened: links over an hour old come again
+/// The Calendar opened: links over an hour old come again, accounts after
+/// five minutes
 pub fn opened(st: &Shared) {
     refresh(st, STALE_OPEN, false);
+    crate::ctl_caldav::sync_all(st, crate::ctl_caldav::STALE_OPEN, false);
 }
 
 /// From the shell's clock, now and then with the screen on: links over a
@@ -371,7 +378,10 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
     }));
     c.on_refresh_links({
         let st = st.clone();
-        move || refresh(&st, 0, true)
+        move || {
+            refresh(&st, 0, true);
+            crate::ctl_caldav::sync_all(&st, 0, true);
+        }
     });
     c.on_import_file(with!(ui, st, |ui, _s| {
         #[cfg(feature = "native")]

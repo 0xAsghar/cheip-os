@@ -1,0 +1,594 @@
+//! Calendar accounts: when they sync, and the event sheet's changes to
+//! their events. The sync itself is `calsync`; this runs it in the
+//! background and brings the results to the screen.
+//!
+//! Never with the screen off, never without Calendar's Network permission.
+
+use chrono::Local;
+use std::cell::RefCell;
+use slint::ComponentHandle;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Mutex};
+
+use crate::calcache::Item;
+use crate::calsync::{self, Applied, Change, Desk};
+use crate::caldav::Found;
+use crate::controller::{self, Shared, REMIND_MINUTES};
+use crate::dav::DavError;
+use crate::i18n::{tr, trf};
+use crate::store::{Account, Event, Store};
+
+/// Accounts sync when the Calendar opens after this many seconds...
+pub const STALE_OPEN: i64 = 300;
+/// ...and by themselves, screen on, after this many
+const STALE_AUTO: i64 = 1800;
+/// After a change on the phone: more may follow
+const WAIT_MS: u64 = 3000;
+
+static BUSY: AtomicBool = AtomicBool::new(false);
+/// Asked for while busy: account, and whether to say what goes wrong
+static AGAIN: Mutex<BTreeMap<String, bool>> = Mutex::new(BTreeMap::new());
+
+/// From one message to the next
+const TOAST_MS: i64 = 3000;
+/// A sync writes a calendar's file a moment before its list: how long, and
+/// how often, a change waits for the two to agree
+const STALE_MS: u64 = 500;
+const TRIES: u32 = 10;
+
+const NO_PERM: &str = "The Network permission is off for Calendar in Settings > Apps";
+
+pub fn busy() -> bool {
+    BUSY.load(Ordering::SeqCst)
+}
+
+fn standby() -> bool {
+    #[cfg(feature = "native")]
+    return crate::ctl_wl::standby();
+    #[cfg(not(feature = "native"))]
+    false
+}
+
+/// The zone the phone's clock times are in. One without a name we can use
+/// only happens with no zone set, and then the clock is UTC
+fn zone() -> String {
+    crate::system::timezone_set().filter(|z| z.parse::<chrono_tz::Tz>().is_ok()).unwrap_or_else(|| "UTC".into())
+}
+
+fn stamp() -> String {
+    chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string()
+}
+
+/// The running shell
+struct Ui;
+
+impl Desk for Ui {
+    fn with<R: Send + 'static>(&self, f: impl FnOnce(&mut Store) -> R + Send + 'static) -> Option<R> {
+        let (tx, rx) = mpsc::channel();
+        slint::invoke_from_event_loop(move || {
+            let Some(st) = controller::shared() else { return };
+            let Ok(mut s) = st.try_borrow_mut() else { return };
+            let r = f(&mut s.store);
+            drop(s);
+            let _ = tx.send(r);
+        })
+        .ok()?;
+        rx.recv().ok()
+    }
+    fn go_on(&self) -> bool {
+        !standby() && crate::perms::allowed("calendar", "net")
+    }
+    fn load(&self, cal: &str) -> Option<Vec<Item>> {
+        crate::calcache::load(cal)
+    }
+    fn save(&self, cal: &str, items: &[Item]) -> bool {
+        crate::calcache::save(cal, items)
+    }
+    fn forget(&self, cals: &[String]) {
+        crate::calcache::forget(cals);
+    }
+    fn show(&self) {
+        let _ = slint::invoke_from_event_loop(show);
+    }
+}
+
+fn show() {
+    let (Some(ui), Some(st)) = (controller::ui_handle(), controller::shared()) else { return };
+    if let Ok(s) = st.try_borrow() {
+        controller::push_calendar(&ui, &s);
+    };
+}
+
+/// What is still to be told: each says what became of a change, so none
+/// may push another away or go by with nobody looking
+#[derive(Default)]
+struct Toasts {
+    list: VecDeque<String>,
+    /// when the last one came up, in ms
+    last: Option<i64>,
+}
+
+impl Toasts {
+    fn add(&mut self, text: String) {
+        if !self.list.contains(&text) {
+            self.list.push_back(text);
+        }
+    }
+    /// The one to show now. `seen`: somebody can read it
+    fn next(&mut self, now: i64, seen: bool) -> Option<String> {
+        // a clock set back must not hold them for hours
+        if !seen || self.last.is_some_and(|t| (0..TOAST_MS).contains(&(now - t))) {
+            return None;
+        }
+        let t = self.list.pop_front()?;
+        self.last = Some(now);
+        Some(t)
+    }
+}
+
+thread_local! {
+    static TOASTS: RefCell<Toasts> = RefCell::default();
+    /// The event in the sheet, as it was when it opened
+    static OPENED: RefCell<Option<Event>> = const { RefCell::new(None) };
+}
+
+fn say(toasts: Vec<String>) {
+    let _ = slint::invoke_from_event_loop(move || toasts.into_iter().for_each(tell));
+}
+
+/// `text` is in the user's language already, or is one `toast` translates
+fn tell(text: String) {
+    TOASTS.with(|t| t.borrow_mut().add(text));
+    pump();
+}
+
+/// The next message, if it is time. Also from the shell's clock, each
+/// second: no timer of its own. Not on the lock screen: titles are private
+pub fn pump() {
+    let Some(ui) = controller::ui_handle() else { return };
+    let sh = ui.global::<crate::Shell>();
+    let seen = !sh.get_screen_off() && sh.get_screen() != crate::ScreenId::Lock && !standby();
+    if let Some(t) = TOASTS.with(|t| t.borrow_mut().next(Local::now().timestamp_millis(), seen)) {
+        controller::toast(&ui, &t);
+    }
+}
+
+fn toast(text: &str) {
+    if let Some(ui) = controller::ui_handle() {
+        controller::toast(&ui, text);
+    }
+}
+
+/// The accounts used for the Calendar whose last good sync is `older`
+/// seconds ago (0: all)
+fn due(accounts: &[Account], older: i64, now: i64) -> Vec<String> {
+    accounts.iter().filter(|a| a.cal && (older == 0 || now - a.last_sync >= older)).map(|a| a.id.clone()).collect()
+}
+
+/// One account, now
+pub fn sync_account(st: &Shared, account: &str, loud: bool) {
+    start(st, vec![account.to_string()], loud, true);
+}
+
+/// Every account last synced over `older` seconds ago (0: all). `loud`: the
+/// user asked, say what goes wrong
+pub fn sync_all(st: &Shared, older: i64, loud: bool) {
+    let Ok(s) = st.try_borrow() else { return };
+    let ids = due(&s.store.data.accounts, older, Local::now().timestamp());
+    drop(s);
+    start(st, ids, loud, loud);
+}
+
+/// From the shell's clock, every half hour
+pub fn tick(st: &Shared) {
+    sync_all(st, STALE_AUTO, false);
+}
+
+/// Something was changed on the phone: it goes up in a few seconds
+pub fn changed(st: &Shared) {
+    thread_local! { static WAIT: RefCell<Option<slint::Timer>> = const { RefCell::new(None) }; }
+    let st = st.clone();
+    let t = slint::Timer::default();
+    t.start(slint::TimerMode::SingleShot, std::time::Duration::from_millis(WAIT_MS), move || {
+        let ids = match st.try_borrow() {
+            Ok(s) => due(&s.store.data.accounts, 0, 0),
+            Err(_) => return changed(&st),
+        };
+        start(&st, ids, false, true);
+    });
+    WAIT.with(|w| *w.borrow_mut() = Some(t));
+}
+
+/// Syncs these accounts, one at a time. `must`: when a sync is running
+/// already, once more after it
+fn start(st: &Shared, ids: Vec<String>, loud: bool, must: bool) {
+    if ids.is_empty() {
+        return;
+    }
+    if !crate::perms::allowed("calendar", "net") {
+        if loud {
+            toast(NO_PERM);
+        }
+        return;
+    }
+    // what waits in the queue goes up when the screen is back on
+    if standby() {
+        return;
+    }
+    if BUSY.swap(true, Ordering::SeqCst) {
+        if must {
+            let mut again = AGAIN.lock().unwrap_or_else(|e| e.into_inner());
+            for id in ids {
+                *again.entry(id).or_default() |= loud;
+            }
+        }
+        return;
+    }
+    let jobs: Vec<(Account, String)> = match st.try_borrow() {
+        Ok(s) => s.store.data.accounts.iter().filter(|a| ids.contains(&a.id)).filter_map(|a| Some((a.clone(), crate::accounts::pass(&a.id)?))).collect(),
+        Err(_) => Vec::new(),
+    };
+    // the passwords are in the vault: still locked until the first unlock
+    if jobs.is_empty() {
+        BUSY.store(false, Ordering::SeqCst);
+        if loud {
+            toast("Unlock the phone to update your calendars");
+        }
+        return;
+    }
+    if let Some(ui) = controller::ui_handle() {
+        crate::ctl_cal::show_busy(&ui);
+    }
+    crate::bg(move || {
+        let _end = End;
+        run(jobs, loud);
+    });
+}
+
+#[cfg(feature = "native")]
+fn run(jobs: Vec<(Account, String)>, loud: bool) {
+    let zone = zone();
+    let mut more = BTreeSet::new();
+    for (a, pass) in jobs {
+        if !Ui.go_on() {
+            break;
+        }
+        more.remove(&a.id);
+        let http = crate::dav::Basic { user: a.user.clone(), pass, site: calsync::server_url(&a.server) };
+        let now = Local::now();
+        let mut out = calsync::run_account(&http, &Ui, &a.id, &zone, now.date_naive(), now.timestamp());
+        if let Some(e) = out.error.filter(|_| loud) {
+            out.toasts.push(format!("{}: {e}", if a.label.is_empty() { &a.user } else { &a.label }));
+        }
+        say(out.toasts);
+        more.extend(out.more);
+    }
+    // the second half of a move to another account
+    let mut again = AGAIN.lock().unwrap_or_else(|e| e.into_inner());
+    for id in more {
+        again.entry(id).or_default();
+    }
+}
+
+#[cfg(not(feature = "native"))]
+fn run(_jobs: Vec<(Account, String)>, _loud: bool) {}
+
+/// The end of a sync, however it ended: the next one can start
+struct End;
+
+impl Drop for End {
+    fn drop(&mut self) {
+        BUSY.store(false, Ordering::SeqCst);
+        let _ = slint::invoke_from_event_loop(|| {
+            if let Some(ui) = controller::ui_handle() {
+                crate::ctl_cal::show_busy(&ui);
+            }
+            let again = std::mem::take(&mut *AGAIN.lock().unwrap_or_else(|e| e.into_inner()));
+            let loud = again.values().any(|l| *l);
+            if let Some(st) = controller::shared() {
+                start(&st, again.into_keys().collect(), loud, true);
+            }
+        });
+    }
+}
+
+/// Looks for an account's calendars before it is added. `done` is called
+/// on the interface thread, with words for the user when it fails. Keep
+/// `calsync::server_url(&server)` as the account's server
+pub fn check(server: String, user: String, pass: String, done: impl FnOnce(Result<Found, String>) + Send + 'static) {
+    if !crate::perms::allowed("calendar", "net") {
+        return done(Err(tr(NO_PERM)));
+    }
+    crate::bg(move || {
+        let r = find(&server, user, pass).map_err(|e| calsync::error_text(&e));
+        let _ = slint::invoke_from_event_loop(move || done(r));
+    });
+}
+
+#[cfg(feature = "native")]
+fn find(server: &str, user: String, pass: String) -> Result<Found, DavError> {
+    let site = calsync::server_url(server);
+    crate::caldav::discover(&crate::dav::Basic { user, pass, site: site.clone() }, &site)
+}
+
+#[cfg(not(feature = "native"))]
+fn find(_server: &str, _user: String, _pass: String) -> Result<Found, DavError> {
+    Err(DavError::Net(String::new()))
+}
+
+// ---- the event sheet ----
+
+/// A new event in an account's calendar. False: not possible, keep it on
+/// the phone. The caller saves, then `changed`
+pub fn add(s: &mut Store, cal: &str, date: &str, time: &str, title: &str, remind: i32) -> bool {
+    calsync::add_event(s, cal, date, time, title, remind, &zone(), &stamp())
+}
+
+/// The sheet's reminder choice for an event: one that is none of the
+/// choices shows as the first
+fn choice(e: &Event) -> usize {
+    REMIND_MINUTES.iter().position(|m| *m == e.remind).unwrap_or(0)
+}
+
+/// The sheet opens on this event, with this time and title. What is saved
+/// or deleted later is this one, whatever a sync does in the meantime
+pub fn open_event(s: &Store, id: i64, time: &str, title: &str) {
+    let e = s.data.events.iter().find(|e| e.id == id).map(|e| shown(e, time, title));
+    OPENED.with(|o| *o.borrow_mut() = e);
+}
+
+/// The event with what the list showed of it: that may be older
+fn shown(e: &Event, time: &str, title: &str) -> Event {
+    let time = if e.all_day { e.time.clone() } else { time.into() };
+    Event { time, title: title.into(), ..e.clone() }
+}
+
+fn opened(id: i64) -> Option<Event> {
+    OPENED.with(|o| o.borrow().clone()).filter(|e| e.id == id)
+}
+
+/// The event sheet's Save. `cal`: the calendar chosen, "" on this phone
+pub fn save_event(id: i64, time: &str, title: &str, remind: i32, cal: &str) {
+    // not there any more: `change` says so
+    let Some(was) = opened(id) else { return change(None, Change::Delete, TRIES) };
+    let picked = remind.clamp(0, 3) as usize;
+    let remind = (choice(&was) != picked).then(|| REMIND_MINUTES[picked]);
+    if let Some(ch) = Change::touched(&was, time, title, remind, cal) {
+        change(Some(was), ch, TRIES);
+    }
+}
+
+/// Its delete button
+pub fn delete_event(id: i64) {
+    change(opened(id), Change::Delete, TRIES);
+}
+
+const GONE: &str = "This event is no longer there";
+
+/// What comes next for a change the user made in the sheet
+#[derive(Debug, PartialEq)]
+enum Act {
+    /// Work it out for the event as it is now
+    Work(Box<Event>),
+    /// The same later, with this many tries left
+    Again(u32),
+    /// Not possible: the words for the user
+    Say(String),
+    Done,
+}
+
+/// Can `ch`, made on `was` (None: the list no longer had it when the sheet
+/// opened), be made on the event as it is now? Whatever stands in the way
+/// is said
+fn plan(s: &Store, was: Option<&Event>, ch: &Change) -> Act {
+    let gone = || Act::Say(GONE.into());
+    let Some(was) = was else { return gone() };
+    match calsync::find(s, was, ch) {
+        // a series by now, or a calendar the user may only read
+        calsync::Found::Event(e) if s.event_readonly(&e) => Act::Say(trf("“%1” can no longer be changed on this phone.", &[&was.title])),
+        calsync::Found::Event(e) => Act::Work(e),
+        calsync::Found::Conflict => Act::Say(trf("“%1” was changed on the server. The server copy is kept.", &[&was.title])),
+        // without its calendar it was not the server that deleted it
+        calsync::Found::Gone if s.data.account_cals.iter().any(|c| c.id == was.cal) => Act::Say(trf("“%1” was deleted on the server.", &[&was.title])),
+        calsync::Found::Gone => gone(),
+    }
+}
+
+/// After an attempt. `busy`: a sync is running. It ends with the file and
+/// the list agreeing, so only tries after it count
+fn after(done: Applied, tries: u32, busy: bool) -> Act {
+    match done {
+        Applied::Done => Act::Done,
+        Applied::Stale if busy => Act::Again(tries),
+        Applied::Stale if tries > 1 => Act::Again(tries - 1),
+        Applied::Stale | Applied::Refused => Act::Say("This event could not be changed. Update your calendars and try again".into()),
+    }
+}
+
+/// `after`, done
+fn go_on(done: Applied, was: Event, ch: Change, tries: u32) {
+    match after(done, tries, busy()) {
+        Act::Again(left) => slint::Timer::single_shot(std::time::Duration::from_millis(STALE_MS), move || change(Some(was), ch, left)),
+        Act::Say(text) => {
+            show();
+            tell(text);
+        }
+        Act::Work(_) | Act::Done => {}
+    }
+}
+
+/// Works the change out (an account's event in the background: its text is
+/// in the calendar's file), then puts it in the list and the queue. If a
+/// sync changed the event in between, again, `tries` times at most
+fn change(was: Option<Event>, ch: Change, tries: u32) {
+    let Some(st) = controller::shared() else { return };
+    let Ok(s) = st.try_borrow() else {
+        return match was {
+            Some(was) => go_on(Applied::Stale, was, ch, tries),
+            None => tell(GONE.into()),
+        };
+    };
+    let act = plan(&s.store, was.as_ref(), &ch);
+    let (e, was) = match (act, was) {
+        (Act::Work(e), Some(was)) => (*e, was),
+        (Act::Say(text), _) => {
+            drop(s);
+            show();
+            return tell(text);
+        }
+        _ => return,
+    };
+    let wait = calsync::waiting(&s.store, &e);
+    let to = match &ch {
+        Change::Save { cal, .. } => s.store.data.account_cals.iter().find(|c| Some(&c.id) == cal.as_ref()).cloned(),
+        Change::Delete => None,
+    };
+    drop(s);
+    // the phone's own: no file to read, done at once
+    if e.cal.is_empty() {
+        let ready = calsync::prepare(&e, None, &ch, to.as_ref(), &zone(), &stamp(), false);
+        return finish(was, e, wait, ch, ready, tries);
+    }
+    crate::bg(move || {
+        let base = match &wait {
+            Some((_, body, etag)) => Some((etag.clone(), body.clone())),
+            None => crate::calcache::load(&e.cal).and_then(|v| v.into_iter().find(|i| i.href == e.href)).and_then(|i| Some((i.etag, i.raw?))),
+        };
+        let ready = calsync::prepare(&e, base.as_ref(), &ch, to.as_ref(), &zone(), &stamp(), wait.is_some());
+        let _ = slint::invoke_from_event_loop(move || finish(was, e, wait, ch, ready, tries));
+    });
+}
+
+fn finish(was: Event, e: Event, wait: calsync::Waiting, ch: Change, ready: calsync::Prepared, tries: u32) {
+    let Some(st) = controller::shared() else { return };
+    let Ok(mut s) = st.try_borrow_mut() else { return go_on(Applied::Stale, was, ch, tries) };
+    let done = match ready {
+        calsync::Prepared::Ready(r) => calsync::commit(&mut s.store, &e, &wait, *r),
+        calsync::Prepared::Stale => Applied::Stale,
+        calsync::Prepared::Refused => Applied::Refused,
+    };
+    let sends = !s.store.data.pending.is_empty();
+    if done == Applied::Done {
+        s.store.save();
+    }
+    drop(s);
+    if done == Applied::Done {
+        show();
+        if ch == Change::Delete {
+            toast("Event deleted");
+        }
+        if sends {
+            changed(&st);
+        }
+    }
+    go_on(done, was, ch, tries);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_message_at_a_time_and_only_when_seen() {
+        let mut t = Toasts::default();
+        for x in ["a", "b", "a", "c"] {
+            t.add(x.into());
+        }
+        assert_eq!(t.next(1000, false), None, "the screen is off");
+        assert_eq!(t.next(1000, true).as_deref(), Some("a"));
+        assert_eq!(t.next(3999, true), None, "the last one is still up");
+        assert_eq!(t.next(4000, true).as_deref(), Some("b"));
+        assert_eq!(t.next(9000, false), None);
+        assert_eq!(t.next(100, true).as_deref(), Some("c"), "the clock was set back");
+        assert_eq!(t.next(99000, true), None);
+    }
+
+    #[test]
+    fn the_sheet_keeps_what_the_list_showed() {
+        let mut s = Store::memory(crate::store::Data::default());
+        let id = s.add_event_full("2026-12-28", "14:00", "New title", 30);
+        open_event(&s, id, "09:00", "Title");
+        let e = opened(id).unwrap();
+        assert_eq!((e.time.as_str(), e.title.as_str(), e.date.as_str()), ("09:00", "Title", "2026-12-28"));
+        assert!(opened(id + 1).is_none());
+        // all day: the list has words where the time is
+        let e = Event { all_day: true, time: "00:00".into(), ..e };
+        assert_eq!(shown(&e, "All day", "T").time, "00:00");
+        open_event(&s, 99, "09:00", "Title");
+        assert!(opened(id).is_none() && opened(99).is_none());
+    }
+
+    fn save_title(t: &str) -> Change {
+        Change::Save { time: None, title: Some(t.into()), remind: None, cal: None }
+    }
+
+    /// An account with one calendar, and "A" in it as the server has it
+    fn with_event() -> (Store, Event) {
+        let mut s = Store::memory(crate::store::Data::default());
+        s.add_account(Account { cal: true, ..Default::default() });
+        let _ = s.set_account_cals("a1", &[crate::caldav::RemoteCal { href: "https://dav.example.test/c/".into(), name: "Work".into(), writable: true, ..Default::default() }]);
+        put(&mut s, |_| {});
+        let e = s.data.events[0].clone();
+        (s, e)
+    }
+    fn put(s: &mut Store, f: impl Fn(&mut crate::ics::IcsEvent)) {
+        let mut e = crate::ics::IcsEvent { uid: "a".into(), date: "2026-12-28".into(), time: "09:00".into(), end: "10:00".into(), title: "A".into(), ..Default::default() };
+        f(&mut e);
+        s.set_account_events("a1/c1", &[("https://dav.example.test/c/a.ics".into(), e)]);
+    }
+
+    #[test]
+    fn every_change_is_made_or_answered() {
+        let text = |a: Act| match a {
+            Act::Say(t) => t,
+            a => panic!("{a:?}"),
+        };
+        for ch in [save_title("B"), Change::Delete] {
+            let (mut s, was) = with_event();
+            assert_eq!(plan(&s, Some(&was), &ch), Act::Work(Box::new(was.clone())));
+            // a series now, longer than a day, or no right to write there
+            let only = "“A” can no longer be changed on this phone.";
+            put(&mut s, |e| e.repeats = true);
+            assert_eq!(text(plan(&s, Some(&was), &ch)), only);
+            put(&mut s, |e| e.multi_day = true);
+            assert_eq!(text(plan(&s, Some(&was), &ch)), only);
+            put(&mut s, |_| {});
+            s.data.account_cals[0].writable = false;
+            assert_eq!(text(plan(&s, Some(&was), &ch)), only);
+            s.data.account_cals[0].writable = true;
+            // the same thing changed there
+            put(&mut s, |e| e.title = "Theirs".into());
+            assert_eq!(text(plan(&s, Some(&was), &ch)), "“A” was changed on the server. The server copy is kept.");
+            s.set_account_events("a1/c1", &[]);
+            assert_eq!(text(plan(&s, Some(&was), &ch)), "“A” was deleted on the server.");
+            let _ = s.remove_account("a1");
+            assert_eq!(text(plan(&s, Some(&was), &ch)), "This event is no longer there");
+            // gone before the sheet opened
+            assert_eq!(text(plan(&s, None, &ch)), "This event is no longer there");
+        }
+    }
+
+    #[test]
+    fn a_change_is_tried_again_but_not_for_ever() {
+        let failed = Act::Say("This event could not be changed. Update your calendars and try again".into());
+        assert_eq!(after(Applied::Done, TRIES, false), Act::Done);
+        assert_eq!(after(Applied::Refused, TRIES, true), failed, "no use in trying again");
+        let (mut left, mut n) = (TRIES, 1);
+        while let Act::Again(t) = after(Applied::Stale, left, false) {
+            (left, n) = (t, n + 1);
+        }
+        assert_eq!(n, TRIES);
+        assert_eq!(after(Applied::Stale, left, false), failed);
+        assert_eq!(after(Applied::Stale, left, true), Act::Again(left), "not while a sync runs");
+    }
+
+    #[test]
+    fn accounts_that_are_due() {
+        let a = |id: &str, last_sync, cal| Account { id: id.into(), last_sync, cal, ..Default::default() };
+        let v = [a("a1", 1000, true), a("a2", 100, true), a("a3", 0, false)];
+        assert_eq!(due(&v, 300, 1200), ["a2"]);
+        assert_eq!(due(&v, 200, 1200), ["a1", "a2"]);
+        assert_eq!(due(&v, 0, 0), ["a1", "a2"], "contacts only: not ours");
+    }
+}

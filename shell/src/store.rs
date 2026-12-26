@@ -187,6 +187,46 @@ pub struct Pending {
     /// Sent at least once (`Store::pending_tried`): the answer may have
     /// been lost, so the server may have it
     pub tried: bool,
+    /// What was sent for this resource without an answer so far: the
+    /// `calsync::ident` of each text and what the user sees of it, "delete"
+    /// for a delete. If the server has one of these, the change there was
+    /// our own
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sent: Vec<String>,
+    /// The version of the event the change was made on, as the phone had
+    /// it (`calsync::ident`). Empty: the server never had it
+    pub base: String,
+    /// The phone's own event, moved into the calendar: not lost with it as
+    /// long as the server does not have it
+    pub own: bool,
+    /// The user was told that the server does not take it
+    pub told: bool,
+    /// A delete that is one half of a move: held back until the copy is
+    /// on the server
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub moved: Option<Box<Move>>,
+}
+
+/// What went with an account
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Removed {
+    /// The calendars whose files must go
+    pub cals: Vec<String>,
+    /// Events on their way into the account that are back where they were
+    pub back: Vec<Event>,
+}
+
+/// Where an event was moved to, and what brings it back
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Move {
+    /// The copy: `Pending::cal` and `Pending::href` of its put
+    pub cal: String,
+    pub href: String,
+    /// The event before the move
+    pub event: Event,
+    /// and the change to it that was still waiting then
+    #[serde(default)]
+    pub change: Option<Pending>,
 }
 
 /// An alarm from a file, as one of the Calendar's reminder choices
@@ -370,6 +410,9 @@ pub struct Data {
     pub last_account_cal: i64,
     #[serde(default)]
     pub last_pending: i64,
+    /// So that a reminder or an open sheet never means another event
+    #[serde(default)]
+    pub last_event: i64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -518,11 +561,12 @@ impl Store {
 
     /// Events without an id (older files) get one
     pub fn ensure_ids(&mut self) {
-        let mut next = self.data.events.iter().map(|e| e.id).max().unwrap_or(0) + 1;
+        let mut last = self.data.events.iter().map(|e| e.id).max().unwrap_or(0).max(self.data.last_event);
         for e in self.data.events.iter_mut().filter(|e| e.id == 0) {
-            e.id = next;
-            next += 1;
+            last += 1;
+            e.id = last;
         }
+        self.data.last_event = last;
     }
 
     /// Solo in memoria, per gli screenshot e i test
@@ -655,7 +699,7 @@ impl Store {
     }
 
     pub fn add_event_full(&mut self, date: &str, time: &str, title: &str, remind: i32) -> i64 {
-        let id = self.data.events.iter().map(|e| e.id).max().unwrap_or(0) + 1;
+        let id = self.new_event_id();
         self.data.events.push(Event { id, remind, ..Event::new(date, time, title) });
         id
     }
@@ -699,8 +743,10 @@ impl Store {
         self.data.contacts.iter().find(|c| c.has(number))
     }
 
-    fn next_event_id(&self) -> i64 {
-        self.data.events.iter().map(|e| e.id).max().unwrap_or(0) + 1
+    /// An id for a new event, never given before
+    fn new_event_id(&mut self) -> i64 {
+        self.data.last_event += 1;
+        self.data.last_event
     }
 
     fn from_ics(e: &IcsEvent, id: i64, cal: &str, remind: i32) -> Event {
@@ -721,7 +767,6 @@ impl Store {
     /// again. `remind`: for events with no alarm of their own. How many
     /// were added
     pub fn import_events(&mut self, list: &[IcsEvent], remind: i32) -> usize {
-        let mut id = self.next_event_id();
         let mut added = 0;
         for e in list {
             let dup = self.data.events.iter().any(|x| {
@@ -731,8 +776,8 @@ impl Store {
                 continue;
             }
             let r = if e.all_day { 0 } else { e.alarm.map(|m| if m == 0 { 0 } else { snap_remind(m) }).unwrap_or(remind) };
+            let id = self.new_event_id();
             self.data.events.push(Self::from_ics(e, id, "", r));
-            id += 1;
             added += 1;
         }
         added
@@ -742,8 +787,7 @@ impl Store {
     /// holidays and team calendars should not ring)
     pub fn set_link_events(&mut self, link: &str, list: &[IcsEvent]) {
         self.data.events.retain(|e| e.cal != link);
-        let id = self.next_event_id();
-        let new: Vec<Event> = list.iter().enumerate().map(|(i, e)| Self::from_ics(e, id + i as i64, link, 0)).collect();
+        let new: Vec<Event> = list.iter().map(|e| Self::from_ics(e, self.new_event_id(), link, 0)).collect();
         self.data.events.extend(new);
     }
 
@@ -774,24 +818,39 @@ impl Store {
         id
     }
 
-    /// An account with its calendars, events and unsent changes. Gives the
-    /// ids of its calendars: the caller drops their files
-    /// (`calcache::forget`, in the background) and the password (`accounts::set_pass`)
-    #[must_use = "their calcache files are the caller's to remove"]
-    pub fn remove_account(&mut self, id: &str) -> Vec<String> {
+    /// An account with its calendars, events and unsent changes. The caller
+    /// drops the files of its calendars (`calcache::forget`, in the
+    /// background) and the password (`accounts::set_pass`), and tells the
+    /// user which events came back
+    #[must_use = "the calcache files are the caller's to remove, and the user has to know what came back"]
+    pub fn remove_account(&mut self, id: &str) -> Removed {
         self.data.accounts.retain(|a| a.id != id);
         self.drop_account_cals(|c| c.account == id)
     }
 
-    /// Drops these calendars with their events and unsent changes
-    fn drop_account_cals(&mut self, gone: impl Fn(&AccountCal) -> bool) -> Vec<String> {
+    /// Drops these calendars with their events and unsent changes. An
+    /// event on its way to one of them from another calendar, or from the
+    /// phone, goes back
+    fn drop_account_cals(&mut self, gone: impl Fn(&AccountCal) -> bool) -> Removed {
         let ids: Vec<String> = self.data.account_cals.iter().filter(|c| gone(c)).map(|c| c.id.clone()).collect();
+        let mut back = Vec::new();
         if !ids.is_empty() {
+            let copies: Vec<(String, String)> = self.data.pending.iter().filter(|p| ids.contains(&p.cal) && p.moved.is_none()).map(|p| (p.cal.clone(), p.href.clone())).collect();
+            self.data.pending.retain(|p| p.moved.is_none() || !ids.contains(&p.cal));
+            for (cal, href) in copies {
+                back.extend(self.undo_move(&cal, &href));
+            }
+            let own: Vec<&Pending> = self.data.pending.iter().filter(|p| p.own && p.is_new && ids.contains(&p.cal)).collect();
+            for e in self.data.events.iter_mut().filter(|e| own.iter().any(|p| p.cal == e.cal && p.href == e.href)) {
+                e.cal.clear();
+                e.href.clear();
+                back.push(e.clone());
+            }
             self.data.account_cals.retain(|c| !ids.contains(&c.id));
             self.data.events.retain(|e| !ids.contains(&e.cal));
             self.data.pending.retain(|p| !ids.contains(&p.cal));
         }
-        ids
+        Removed { cals: ids, back }
     }
 
     /// The account's calendars as the server lists them now. A known one
@@ -811,7 +870,7 @@ impl Store {
         }
         let used = self.data.account_cals.iter().filter_map(|c| c.id.rsplit_once("/c")?.1.parse().ok()).max().unwrap_or(0);
         self.data.last_account_cal = self.data.last_account_cal.max(used);
-        let mut stale = self.drop_account_cals(|c| c.account == account && !list.iter().any(|r| r.href == c.href));
+        let mut stale = self.drop_account_cals(|c| c.account == account && !list.iter().any(|r| r.href == c.href)).cals;
         for r in list {
             let at = match self.data.account_cals.iter().position(|c| c.account == account && c.href == r.href) {
                 Some(i) => i,
@@ -843,7 +902,6 @@ impl Store {
             return;
         }
         let waiting: HashMap<&str, bool> = self.data.pending.iter().filter(|p| p.cal == cal).map(|p| (p.href.as_str(), p.op == "delete")).collect();
-        let mut id = self.next_event_id();
         // what was there, by (href, date, uid); two of a series can fall on one day
         let mut old: HashMap<(String, String, String), Vec<Event>> = HashMap::new();
         let mut events = Vec::with_capacity(self.data.events.len());
@@ -870,10 +928,10 @@ impl Store {
         for ((href, e), was) in list.into_iter().zip(found) {
             // the alarm's own minutes: rounded, an edit would change it on the server
             let remind = if e.all_day { 0 } else { e.alarm.unwrap_or(0) };
-            let mut new = Event { href: href.clone(), repeats: e.repeats, multi_day: e.multi_day, ..Self::from_ics(e, id, cal, remind) };
+            let mut new = Event { href: href.clone(), repeats: e.repeats, multi_day: e.multi_day, ..Self::from_ics(e, 0, cal, remind) };
             match was {
                 Some(o) => (new.id, new.reminded) = (o.id, o.reminded && o.time == new.time),
-                None => id += 1,
+                None => new.id = self.new_event_id(),
             }
             events.push(new);
         }
@@ -903,11 +961,81 @@ impl Store {
             p.is_new = first.is_new && !delete;
             p.etag_seen = first.etag_seen;
             p.tried = first.tried;
+            p.sent = first.sent;
+            p.base = first.base;
+            p.told = first.told;
+            p.own = first.own;
         }
         self.data.last_pending += 1;
         p.seq = self.data.last_pending;
         self.data.pending.push(p);
         true
+    }
+
+    /// The deletes held back until the copy at (cal, href) is on the server
+    fn held_for<'a>(&'a mut self, cal: &'a str, href: &'a str) -> impl Iterator<Item = &'a mut Pending> {
+        self.data.pending.iter_mut().filter(move |p| p.moved.as_ref().is_some_and(|m| m.cal == cal && m.href == href))
+    }
+
+    /// The copy at (cal, href) is safe, or not wanted any more: what was
+    /// held back for it can go. Gives the accounts concerned
+    pub fn release_move(&mut self, cal: &str, href: &str) -> Vec<String> {
+        let cals: Vec<String> = self
+            .held_for(cal, href)
+            .map(|p| {
+                p.moved = None;
+                p.cal.clone()
+            })
+            .collect();
+        self.data.account_cals.iter().filter(|c| cals.contains(&c.id)).map(|c| c.account.clone()).collect()
+    }
+
+    /// The copy waits under another address now, or was itself moved on
+    pub fn follow_move(&mut self, cal: &str, href: &str, to_cal: &str, to_href: &str) {
+        for m in self.held_for(cal, href).filter_map(|p| p.moved.as_mut()) {
+            (m.cal, m.href) = (to_cal.into(), to_href.into());
+        }
+    }
+
+    /// The copy at (cal, href) will never be on the server: the event is
+    /// back where it was, with the change that waited there. What the user
+    /// changed with the move or after it is in the copy's waiting put only:
+    /// it becomes a change of the event there. Moved more than once, it goes
+    /// back one step, and that move goes on. Gives the event, None when
+    /// nothing was moved there
+    pub fn undo_move(&mut self, cal: &str, href: &str) -> Option<Event> {
+        let seq = self.held_for(cal, href).map(|p| p.seq).max()?;
+        let at = self.data.pending.iter().position(|p| p.seq == seq)?;
+        let held = self.data.pending.remove(at);
+        let m = *held.moved?;
+        let put = self.data.pending.iter().find(|p| p.cal == cal && p.href == href && p.op == "put").cloned();
+        let copy = self.data.events.iter().find(|e| e.cal == cal && e.href == href).cloned();
+        self.data.pending.retain(|p| !(p.cal == cal && p.href == href));
+        self.data.events.retain(|e| !(e.cal == cal && e.href == href) && e.id != m.event.id);
+        let (mut event, mut change) = (m.event, m.change);
+        if let (Some(put), Some(c)) = (put, copy) {
+            let now = Event { cal: event.cal.clone(), href: event.href.clone(), uid: event.uid.clone(), ..c };
+            if (Event { reminded: event.reminded, ..now.clone() }) != event {
+                // the copy's text is the event's own under another UID
+                let body = crate::ics::set_uid(&put.body, &put.uid, &event.uid);
+                let old = change.unwrap_or(Pending { cal: held.cal, href: held.href, op: "put".into(), uid: held.uid, etag_seen: held.etag_seen, base: held.base, sent: held.sent, tried: held.tried, ..Default::default() });
+                change = Some(Pending { body, title: now.title.clone(), ..old });
+                event = now;
+            }
+        }
+        self.data.events.push(event.clone());
+        match change {
+            Some(mut p) => {
+                self.follow_move(cal, href, &p.cal, &p.href);
+                self.data.last_pending += 1;
+                p.seq = self.data.last_pending;
+                self.data.pending.push(p);
+            }
+            None => {
+                self.release_move(cal, href);
+            }
+        }
+        Some(event)
     }
 
     /// The change `seq` is about to be sent. Save the store before sending:
@@ -1369,6 +1497,22 @@ mod tests {
         assert_eq!(v.len(), 4);
     }
 
+    #[test]
+    fn an_event_id_is_never_given_twice() {
+        let mut s = Store::memory(Data::default());
+        let a = s.add_event("2026-12-02", "10:00", "A");
+        s.delete_event(a);
+        let b = s.add_event("2026-12-02", "10:00", "B");
+        assert_ne!(a, b);
+        s.data.wipe_calendar(true);
+        // also over a restart, and from a file of before
+        let mut again = Store::memory(serde_json::from_str(&serde_json::to_string(&s.data).unwrap()).unwrap());
+        assert!(again.add_event("2026-12-02", "10:00", "C") > b);
+        let mut old = Store::memory(serde_json::from_str(r#"{"events":[{"date":"2026-12-02","time":"10:00","title":"A","id":7}]}"#).unwrap());
+        old.delete_event(7);
+        assert_eq!(old.add_event("2026-12-02", "10:00", "B"), 8);
+    }
+
     // ---- accounts ----
 
     fn remote(href: &str, name: &str) -> RemoteCal {
@@ -1499,7 +1643,7 @@ mod tests {
         // edited here (moved to another day), and one made here
         let e = s.data.events.iter_mut().find(|e| e.title == "A").unwrap();
         (e.title, e.date) = ("A here".into(), "2026-12-09".into());
-        let id = s.next_event_id();
+        let id = s.new_event_id();
         s.data.events.push(Event { id, cal: "a1/c1".into(), href: href("new"), uid: "uid-new".into(), ..Event::new("2026-12-05", "12:00", "New here") });
         s.queue(put("a", "1", "A here", false));
         s.queue(put("new", "", "New here", true));
@@ -1621,7 +1765,7 @@ mod tests {
         s.set_account_events(&other, &[("https://other.example/c/z.ics".into(), IcsEvent { date: "2026-12-02".into(), title: "Z".into(), ..Default::default() })]);
         s.queue(put("a", "1", "A", false));
         s.queue(Pending { cal: other.clone(), href: "https://other.example/c/z.ics".into(), op: "delete".into(), ..Default::default() });
-        assert_eq!(s.remove_account("a1"), ["a1/c1"]);
+        assert_eq!(s.remove_account("a1"), Removed { cals: vec!["a1/c1".into()], back: vec![] });
         assert_eq!(s.data.accounts.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["a2"]);
         assert_eq!(s.data.account_cals.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), [other.as_str()]);
         assert_eq!(titles(&s), ["Mine", "Z"]);

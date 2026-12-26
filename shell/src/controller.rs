@@ -2418,8 +2418,9 @@ pub fn push_calendar(ui: &AppWindow, st: &State) {
         let d = NaiveDate::parse_from_str(&e.date, "%Y-%m-%d").ok();
         let start = d.and_then(|d| d.and_hms_opt(0, 0, 0)).map(|t| t + chrono::Duration::minutes(time_minutes(&e.time)));
         let tm = time_minutes(&e.time);
-        // a linked calendar's event: read only, with its calendar's name
-        let source = if e.cal.is_empty() { String::new() } else { st.store.data.cal_links.iter().find(|l| l.id == e.cal).map(|l| l.name.clone()).unwrap_or_default() };
+        // a linked or an account's calendar: with its name
+        let (links, cals) = (&st.store.data.cal_links, &st.store.data.account_cals);
+        let source = links.iter().find(|l| l.id == e.cal).map(|l| l.name.clone()).or_else(|| cals.iter().find(|c| c.id == e.cal).map(|c| c.name.clone())).unwrap_or_default();
         EventItem {
             id: e.id as i32,
             h: (tm / 60) as i32,
@@ -2428,7 +2429,8 @@ pub fn push_calendar(ui: &AppWindow, st: &State) {
             end: e.end.clone().into(),
             all_day: e.all_day,
             place: e.place.clone().into(),
-            readonly: !e.cal.is_empty(),
+            readonly: st.store.event_readonly(&e),
+            cal: e.cal.clone().into(),
             source: source.into(),
             title: e.title.into(),
             remind: REMIND_MINUTES.iter().position(|m| *m == e.remind).unwrap_or(0) as i32,
@@ -4107,7 +4109,7 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
         s.cal_sel = s.today.day();
         push_calendar(&ui, &s);
     }));
-    calg.on_save_event(with!(ui, st, |ui, s, id, time, title, remind| {
+    calg.on_save_event(with!(ui, st, |ui, s, id, time, title, remind, cal| {
         let title = title.trim().to_string();
         if title.is_empty() {
             drop(s);
@@ -4118,26 +4120,32 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
         let time = cal::normalize_time(&time);
         if id < 0 {
             let date = cal::iso(s.cal_year, s.cal_month, s.cal_sel);
-            s.store.add_event_full(&date, &time, &title, r);
             s.store.data.prefs.insert("cal_remind".into(), remind.clamp(0, 3).to_string());
-        } else if s.store.data.events.iter().any(|e| e.id == id as i64 && e.cal.is_empty()) {
-            s.store.update_event(id as i64, &time, &title, r);
-        }
-        s.store.save();
-        push_calendar(&ui, &s);
-    }));
-    calg.on_delete_event(with!(ui, st, |ui, s, id| {
-        // a linked calendar's events go with the calendar only
-        if s.store.data.events.iter().any(|e| e.id == id as i64 && !e.cal.is_empty()) {
-            return;
-        }
-        if s.store.delete_event(id as i64) {
+            let sent = !cal.is_empty() && crate::ctl_caldav::add(&mut s.store, &cal, &date, &time, &title, r);
+            if !sent {
+                s.store.add_event_full(&date, &time, &title, r);
+            }
             s.store.save();
             push_calendar(&ui, &s);
             drop(s);
-            toast(&ui, "Event deleted");
+            if sent {
+                if let Some(st) = shared() {
+                    crate::ctl_caldav::changed(&st);
+                }
+            } else if !cal.is_empty() {
+                toast(&ui, "This calendar cannot be changed any more. The event is kept on this phone");
+            }
+            return;
         }
+        drop(s);
+        crate::ctl_caldav::save_event(id as i64, &time, &title, remind, &cal);
     }));
+    calg.on_open_event(with!(ui, st, |_ui, s, e| {
+        crate::ctl_caldav::open_event(&s.store, e.id as i64, &e.time, &e.title);
+    }));
+    // an account's calendar: on the server too. A linked calendar's events
+    // go with the calendar only
+    calg.on_delete_event(|id| crate::ctl_caldav::delete_event(id as i64));
     calg.on_add_event(with!(ui, st, |ui, s, time, title| {
         let title = title.trim().to_string();
         if title.is_empty() {
@@ -4487,6 +4495,13 @@ pub fn start_timers(ui: &AppWindow, st: &Shared) -> Vec<slint::Timer> {
                 if n % 600 == 300 && !ui.global::<Shell>().get_screen_off() {
                     if let Some(st) = shared() {
                         crate::ctl_cal::tick(&st);
+                    }
+                }
+                crate::ctl_caldav::pump();
+                // accounts: every half hour, screen on
+                if n % 1800 == 900 && !ui.global::<Shell>().get_screen_off() {
+                    if let Some(st) = shared() {
+                        crate::ctl_caldav::tick(&st);
                     }
                 }
             }

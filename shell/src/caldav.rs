@@ -387,6 +387,22 @@ impl<'a> Sync<'a> {
     }
 }
 
+/// One resource as the server has it now: (etag, raw). None: it is not
+/// there. An answer that says neither is an error; so is a calendar that
+/// is itself gone (`NotFound`)
+pub fn read(http: &dyn Http, cal: &str, href: &str) -> Result<Option<(String, String)>, DavError> {
+    let url = join(cal, href);
+    let body = MULTIGET.replace("{hrefs}", &format!("<d:href>{}</d:href>", escape(&path(&url))));
+    let (_, m) = ask(http, "REPORT", cal, "1", &body)?;
+    if let Some(e) = m.entries.iter().find(|e| e.status == 200 && !e.data.trim().is_empty()) {
+        return Ok(Some((e.etag.clone(), e.data.clone())));
+    }
+    if m.entries.iter().any(|e| matches!(e.own_status, 404 | 410)) {
+        return Ok(None);
+    }
+    Err(DavError::Net("no answer for the resource".into()))
+}
+
 /// What changed in one calendar. With a token only the changes are asked
 /// for; without one (first sync, a token the server forgot, a server with
 /// no tokens) and once a day, the events of the window

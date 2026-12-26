@@ -712,6 +712,10 @@ fn vevents(props: &[Option<Prop>]) -> Vec<(usize, usize)> {
     out
 }
 
+/// As `IcsEvent::alarm` for `patch_event`: leave the event's alarms as they
+/// are. Not every alarm fits in minutes before the start
+pub const KEEP_ALARM: i32 = -1;
+
 /// `raw` (a calendar file as a server keeps it) with the event whose UID is
 /// `e.uid` changed to `e`: start, end, title, place and first alarm are
 /// written again, SEQUENCE and DTSTAMP bumped, every other line left byte
@@ -760,6 +764,7 @@ pub fn patch_event(raw: &str, e: &IcsEvent, tz: &str) -> Option<String> {
     let mut out: String = g[..=s].iter().map(|x| x.raw.as_str()).collect();
     let (mut did_start, mut did_end, mut did_title, mut did_place, mut did_alarm, mut did_seq, mut did_stamp) = (false, false, false, false, false, false, false);
     let want_alarm = e.alarm.filter(|m| *m > 0);
+    let keep_alarm = e.alarm == Some(KEEP_ALARM);
     let mut depth = 0;
     let mut i = s + 1;
     while i < t {
@@ -784,7 +789,7 @@ pub fn patch_event(raw: &str, e: &IcsEvent, tz: &str) -> Option<String> {
                 }
                 let end = (j + 1).min(t);
                 did_alarm = true;
-                if want_alarm.is_some() && old == want_alarm {
+                if keep_alarm || (want_alarm.is_some() && old == want_alarm) {
                     out.extend(g[i..end].iter().map(|x| x.raw.as_str()));
                 } else if let Some(m) = want_alarm {
                     out.extend(alarm_lines(m, &e.title).iter().map(|l| nl(l)));
@@ -885,6 +890,64 @@ pub fn patch_event(raw: &str, e: &IcsEvent, tz: &str) -> Option<String> {
     Some(out)
 }
 
+/// What tells one version of the event `uid` from another, however the
+/// server lays its text out: SEQUENCE and DTSTAMP. None: not in `raw`
+pub fn version(raw: &str, uid: &str) -> Option<String> {
+    let props: Vec<Option<Prop>> = groups(raw).iter().map(|x| prop(&x.logical)).collect();
+    vevents(&props).into_iter().find_map(|(s, t)| {
+        let (mut depth, mut mine, mut seq, mut stamp) = (0, false, 0i64, String::new());
+        for p in props[s + 1..t].iter().flatten() {
+            match p.name.as_str() {
+                "BEGIN" => depth += 1,
+                "END" => depth -= 1,
+                "UID" if depth == 0 => mine = p.value.trim() == uid.trim(),
+                "SEQUENCE" if depth == 0 => seq = p.value.trim().parse().unwrap_or(0),
+                "DTSTAMP" if depth == 0 => stamp = p.value.trim().to_string(),
+                _ => {}
+            }
+        }
+        mine.then(|| format!("{} {seq} {stamp}", uid.trim()))
+    })
+}
+
+/// The lines of the event `uid` that people write and the phone does not
+/// show: notes, guests, links. In no order of the server's
+pub fn unseen(raw: &str, uid: &str) -> String {
+    const NAMES: [&str; 10] = ["DESCRIPTION", "X-ALT-DESC", "ATTENDEE", "ORGANIZER", "COMMENT", "CONTACT", "ATTACH", "URL", "CATEGORIES", "STATUS"];
+    let groups = groups(raw);
+    let props: Vec<Option<Prop>> = groups.iter().map(|x| prop(&x.logical)).collect();
+    for (s, t) in vevents(&props) {
+        let (mut depth, mut mine, mut lines) = (0, false, Vec::new());
+        for i in s + 1..t {
+            let Some(p) = &props[i] else { continue };
+            match p.name.as_str() {
+                "BEGIN" => depth += 1,
+                "END" => depth -= 1,
+                "UID" if depth == 0 => mine = p.value.trim() == uid.trim(),
+                n if depth == 0 && NAMES.contains(&n) => lines.push(groups[i].logical.trim()),
+                _ => {}
+            }
+        }
+        if mine {
+            lines.sort_unstable();
+            return lines.join("\n");
+        }
+    }
+    String::new()
+}
+
+/// `raw` with the UID `old` written as `new`, every other line as it is
+pub fn set_uid(raw: &str, old: &str, new: &str) -> String {
+    let eol = if raw.contains("\r\n") { "\r\n" } else { "\n" };
+    groups(raw)
+        .into_iter()
+        .map(|g| match prop(&g.logical) {
+            Some(p) if p.name == "UID" && p.value.trim() == old.trim() => format!("{}{eol}", fold(&format!("UID:{new}")).trim_end_matches("\r\n")),
+            _ => g.raw,
+        })
+        .collect()
+}
+
 /// A new unique id for an event: 32 hex characters and `@cheip`
 pub fn new_uid() -> String {
     let mut b = [0u8; 16];
@@ -933,6 +996,30 @@ pub fn host(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const PLAIN: &str = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a@x\r\nDTSTAMP:20261201T100000Z\r\nSEQUENCE:2\r\nDTSTART:20261215T090000Z\r\nDTEND:20261215T100000Z\r\nSUMMARY:A\r\nBEGIN:VALARM\r\nUID:alarm\r\nTRIGGER;VALUE=DATE-TIME:20261215T080000Z\r\nACTION:DISPLAY\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+    #[test]
+    fn versions_do_not_depend_on_the_layout() {
+        assert_eq!(version(PLAIN, "a@x").unwrap(), "a@x 2 20261201T100000Z");
+        let other = PLAIN.replace("\r\n", "\n").replace("UID:a@x\n", "").replace("SUMMARY:A\n", "SUMMARY:A\nUID:a\n @x\n");
+        assert_eq!(version(&other, "a@x"), version(PLAIN, "a@x"));
+        assert_eq!(version(PLAIN, "alarm"), None);
+        assert_ne!(version(&PLAIN.replace("E:2", "E:3"), "a@x"), version(PLAIN, "a@x"));
+    }
+
+    #[test]
+    fn set_uid_touches_nothing_else() {
+        assert_eq!(set_uid(PLAIN, "a@x", "b@y"), PLAIN.replace("UID:a@x", "UID:b@y"));
+        assert_eq!(set_uid(PLAIN, "zzz", "b@y"), PLAIN);
+    }
+
+    #[test]
+    fn keep_alarm_keeps_one_we_cannot_say_in_minutes() {
+        let e = IcsEvent { uid: "a@x".into(), date: "2026-12-15".into(), time: "09:00".into(), end: "10:00".into(), title: "B".into(), alarm: Some(KEEP_ALARM), ..Default::default() };
+        assert!(patch_event(PLAIN, &e, "UTC").unwrap().contains("TRIGGER;VALUE=DATE-TIME:20261215T080000Z"));
+        assert!(!patch_event(PLAIN, &IcsEvent { alarm: Some(0), ..e }, "UTC").unwrap().contains("VALARM"));
+    }
 
     fn d(s: &str) -> NaiveDate {
         NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
@@ -1200,5 +1287,16 @@ mod tests {
         assert_eq!(link("hello world"), None);
         assert_eq!(link(""), None);
         assert_eq!(host("https://calendar.google.com/calendar/ical/secret/basic.ics"), "calendar.google.com");
+    }
+
+    #[test]
+    fn unseen_lines_are_the_ones_people_write() {
+        let ev = |inner: &str| format!("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:u\r\n{inner}END:VEVENT\r\nEND:VCALENDAR\r\n");
+        let a = ev("DESCRIPTION:one t\r\n wo\r\nATTENDEE:mailto:bo@example.test\r\n");
+        // another order, other folds, lines of the server's, an alarm's words
+        let b = ev("X-SERVER:1\r\nATTENDEE:mailto:bo@example.test\r\nDESCRIPTION:one two\r\nBEGIN:VALARM\r\nDESCRIPTION:ring\r\nEND:VALARM\r\n");
+        assert_eq!(unseen(&a, "u"), "ATTENDEE:mailto:bo@example.test\nDESCRIPTION:one two");
+        assert_eq!(unseen(&a, "u"), unseen(&b, "u"));
+        assert_eq!(unseen(&a, "other"), "");
     }
 }

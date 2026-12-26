@@ -49,6 +49,8 @@ export component CalendarApp inherits Rectangle {
     property <int> ev-minute: 0;
     property <int> ev-remind: 1;
     property <string> ev-day: "";
+    // the calendar of the event being edited ("" on this phone)
+    property <string> ev-cal: "";
     // a linked calendar's event, shown read only
     property <bool> viewing: false;
     property <EventItem> view;
@@ -68,11 +70,13 @@ export component CalendarApp inherits Rectangle {
             root.viewing = true;
             return;
         }
+        Cal.open-event(e);
         root.editing = e.id;
         title.text = e.title;
         root.ev-hour = e.h;
         root.ev-minute = e.m;
         root.ev-remind = e.remind;
+        root.ev-cal = e.cal;
         root.ev-day = e.day;
     }
 
@@ -168,7 +172,7 @@ export component CalendarApp inherits Rectangle {
     Fab {
         x: parent.width - self.width - 20px; y: parent.height - 84px;
         icon: Icons.plus;
-        clicked => { root.editing = -1; root.ev-hour = 9; root.ev-minute = 0; root.ev-remind = Cal.default-remind; root.ev-day = ""; title.text = ""; }
+        clicked => { root.editing = -1; root.ev-hour = 9; root.ev-minute = 0; root.ev-remind = Cal.default-remind; root.ev-day = ""; root.ev-cal = ""; title.text = ""; }
     }
 
     // New or edit event sheet
@@ -214,7 +218,7 @@ export component CalendarApp inherits Rectangle {
             PillButton {
                 label: @tr("Save"); solid: true;
                 clicked => {
-                    Cal.save-event(root.editing, (root.ev-hour < 10 ? "0" : "") + root.ev-hour + ":" + (root.ev-minute < 10 ? "0" : "") + root.ev-minute, title.text, root.ev-remind);
+                    Cal.save-event(root.editing, (root.ev-hour < 10 ? "0" : "") + root.ev-hour + ":" + (root.ev-minute < 10 ? "0" : "") + root.ev-minute, title.text, root.ev-remind, root.ev-cal);
                     if (title.text != "") { root.editing = -2; }
                 }
             }
