@@ -490,12 +490,13 @@ fn choice(e: &Event) -> usize {
     REMIND_MINUTES.iter().position(|m| *m == e.remind).unwrap_or(0)
 }
 
-/// The sheet opens on this event, with this time and title. What is saved
+/// The sheet opens on this event, with this time (None: all day) and title.
+/// What is saved
 /// or deleted later is this one, whatever a sync does in the meantime. Gives
 /// its calendar and reminder choice as they are in the store: the list may
 /// be older, and Save would take the difference for a change. None: the
 /// event is gone
-pub fn open_event(s: &Store, id: i64, time: &str, title: &str) -> Option<(String, i32)> {
+pub fn open_event(s: &Store, id: i64, time: Option<&str>, title: &str) -> Option<(String, i32)> {
     let e = s.data.events.iter().find(|e| e.id == id).map(|e| shown(e, time, title));
     let now = e.as_ref().map(|e| (e.cal.clone(), choice(e) as i32));
     OPENED.with(|o| *o.borrow_mut() = e);
@@ -507,16 +508,35 @@ pub fn open_new() {
     OPENED.with(|o| *o.borrow_mut() = None);
 }
 
-/// The calendar the event in the sheet was in when it opened. None: a new
-/// event
-pub fn opened_cal() -> Option<String> {
-    OPENED.with(|o| o.borrow().as_ref().map(|e| e.cal.clone()))
+/// The calendar of the event in the sheet (None: a new event), and `choice`,
+/// the one picked for it. When a sync put the event somewhere else since the
+/// sheet opened (`undo_move`), the sheet goes with it, and so does a choice
+/// that was only where it was: just what the user picked is a move
+pub fn opened_cal(d: &crate::store::Data, choice: &str) -> (Option<String>, String) {
+    OPENED.with(|o| {
+        let mut o = o.borrow_mut();
+        let Some(was) = o.as_mut() else { return (None, choice.into()) };
+        let mut choice = choice.to_string();
+        // the phone's own events have no address, only their id
+        let there = |e: &Event| (&e.cal, &e.href, &e.uid) == (&was.cal, &was.href, &was.uid) && (e.id == was.id || !was.cal.is_empty());
+        if !d.events.iter().any(there) {
+            if let Some(now) = d.events.iter().find(|e| e.id == was.id) {
+                if choice == was.cal {
+                    choice = now.cal.clone();
+                }
+                (was.cal, was.href, was.uid) = (now.cal.clone(), now.href.clone(), now.uid.clone());
+            }
+        }
+        (Some(was.cal.clone()), choice)
+    })
 }
 
-/// The event with what the list showed of it: that may be older
-fn shown(e: &Event, time: &str, title: &str) -> Event {
-    let time = if e.all_day { e.time.clone() } else { time.into() };
-    Event { time, title: title.into(), ..e.clone() }
+/// The event with what the list showed of it: that may be older. One that
+/// was all day there and has a time now was at 00:00, as the sheet shows it
+fn shown(e: &Event, time: Option<&str>, title: &str) -> Event {
+    let all_day = e.all_day && time.is_none();
+    let time = if all_day { &e.time } else { time.unwrap_or("00:00") };
+    Event { time: time.into(), all_day, title: title.into(), ..e.clone() }
 }
 
 fn opened(id: i64) -> Option<Event> {
@@ -732,14 +752,11 @@ mod tests {
     fn the_sheet_keeps_what_the_list_showed() {
         let mut s = Store::memory(crate::store::Data::default());
         let id = s.add_event_full("2026-12-28", "14:00", "New title", 30);
-        open_event(&s, id, "09:00", "Title");
+        open_event(&s, id, Some("09:00"), "Title");
         let e = opened(id).unwrap();
         assert_eq!((e.time.as_str(), e.title.as_str(), e.date.as_str()), ("09:00", "Title", "2026-12-28"));
         assert!(opened(id + 1).is_none());
-        // all day: the list has words where the time is
-        let e = Event { all_day: true, time: "00:00".into(), ..e };
-        assert_eq!(shown(&e, "All day", "T").time, "00:00");
-        open_event(&s, 99, "09:00", "Title");
+        open_event(&s, 99, Some("09:00"), "Title");
         assert!(opened(id).is_none() && opened(99).is_none());
     }
 
@@ -753,17 +770,85 @@ mod tests {
         e.cal.clear();
         e.href.clear();
         e.remind = 60;
-        let (cal, remind) = open_event(&s, id, "09:00", "A").expect("it is there");
+        let (cal, remind) = open_event(&s, id, Some("09:00"), "A").expect("it is there");
         assert_eq!((cal.as_str(), remind), ("", 2));
         let was = opened(id).unwrap();
         assert_eq!(touched(&was, "09:00", "A", remind, &cal), None, "nothing was touched: no move");
         assert_eq!(touched(&was, "09:00", "B", remind, &cal), Some(save_title("B")));
         // gone: the list's own values stand
-        assert_eq!(open_event(&s, 99, "09:00", "A"), None);
-        open_event(&s, id, "09:00", "A");
-        assert_eq!(opened_cal().as_deref(), Some(""));
+        assert_eq!(open_event(&s, 99, Some("09:00"), "A"), None);
+        open_event(&s, id, Some("09:00"), "A");
+        assert_eq!(opened_cal(&s.data, "").0.as_deref(), Some(""));
         open_new();
-        assert_eq!(opened_cal(), None);
+        assert_eq!(opened_cal(&s.data, "a1/c1"), (None, "a1/c1".to_string()));
+    }
+
+    #[test]
+    fn an_all_day_event_that_got_a_time() {
+        let (mut s, _) = with_event();
+        let id = s.data.events[0].id;
+        // the list still says "All day", the sheet shows 00:00
+        open_event(&s, id, None, "A");
+        let was = opened(id).unwrap();
+        assert_eq!(touched(&was, "00:00", "A", 0, "a1/c1"), None, "nothing was touched");
+        let title = touched(&was, "00:00", "B", 0, "a1/c1").unwrap();
+        assert!(matches!(plan(&s, Some(&was), &title), Act::Work(_)), "the time is no conflict");
+        let time = touched(&was, "14:00", "A", 0, "a1/c1").unwrap();
+        assert!(matches!(plan(&s, Some(&was), &time), Act::Say(_)), "this one is");
+        assert!(matches!(plan(&s, Some(&was), &Change::Delete), Act::Say(_)), "not the event that was seen");
+        // it stayed all day
+        put(&mut s, |e| (e.all_day, e.time, e.end) = (true, String::new(), String::new()));
+        open_event(&s, id, None, "A");
+        let was = opened(id).unwrap();
+        assert_eq!(touched(&was, "00:00", "A", 0, "a1/c1"), None);
+        assert!(matches!(plan(&s, Some(&was), &Change::Delete), Act::Work(_)));
+        // the other way round: the list has a time that is no more
+        open_event(&s, id, Some("09:00"), "A");
+        let was = opened(id).unwrap();
+        assert_eq!(touched(&was, "09:00", "A", 0, "a1/c1"), None);
+        let time = touched(&was, "14:00", "A", 0, "a1/c1").unwrap();
+        assert!(matches!(plan(&s, Some(&was), &time), Act::Say(_)), "not dropped without a word");
+    }
+
+    #[test]
+    fn the_sheet_follows_an_event_that_was_put_back() {
+        let (mut s, _) = with_event();
+        s.add_account(Account { cal: true, ..Default::default() });
+        let _ = s.set_account_cals("a2", &[crate::caldav::RemoteCal { href: "https://two.example.test/c/".into(), name: "Home".into(), writable: true, ..Default::default() }]);
+        let id = s.data.events[0].id;
+        let row = |s: &Store, choice: &str| {
+            let (own, id) = opened_cal(&s.data, choice);
+            crate::calview::picked(&s.data, &id, own.as_deref())
+        };
+        open_event(&s, id, Some("09:00"), "A");
+        assert_eq!(row(&s, "a1/c1").name, "Work");
+        // its calendar goes, the move is undone: it is in the other account
+        s.data.account_cals.retain(|c| c.id != "a1/c1");
+        let e = &mut s.data.events[0];
+        (e.cal, e.href, e.uid) = ("a2/c2".into(), "https://two.example.test/c/b.ics".into(), "b".into());
+        let now = row(&s, "a1/c1");
+        assert_eq!((now.id.as_str(), now.name.as_str()), ("a2/c2", "Home"));
+        assert_eq!(row(&s, &now.id), now, "and stays so");
+        let was = opened(id).unwrap();
+        assert_eq!(touched(&was, "09:00", "A", 0, &now.id), None, "no move");
+        // the phone really picked: before or after it was put back
+        assert_eq!(row(&s, "").name, "On this phone");
+        assert_eq!(touched(&was, "09:00", "A", 0, ""), Some(Change::Save { time: None, title: None, remind: None, cal: Some(String::new()) }));
+        // put back on the phone
+        open_event(&s, id, Some("09:00"), "A");
+        let e = &mut s.data.events[0];
+        (e.cal, e.href, e.uid) = Default::default();
+        let now = row(&s, "a2/c2");
+        assert_eq!((now.id.as_str(), now.name.as_str()), ("", "On this phone"));
+        assert_eq!(touched(&opened(id).unwrap(), "09:00", "A", 0, ""), None);
+        // and from there to an account, with another event on the phone
+        s.add_event_full("2026-12-28", "09:00", "Other", 0);
+        let e = &mut s.data.events[0];
+        (e.cal, e.href, e.uid) = ("a2/c2".into(), "https://two.example.test/c/b.ics".into(), "b".into());
+        assert_eq!(row(&s, "").name, "Home");
+        // gone: nothing to follow
+        s.data.events.clear();
+        assert_eq!(row(&s, "a2/c2").id, "a2/c2");
     }
 
     #[test]

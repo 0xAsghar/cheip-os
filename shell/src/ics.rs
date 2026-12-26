@@ -11,8 +11,8 @@
 //!
 //! Pure text in, events out: no file, no network, no clock.
 
-use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone, Utc, Weekday};
-use chrono_tz::Tz;
+use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, Offset, TimeZone, Utc, Weekday};
+use chrono_tz::{OffsetComponents, OffsetName, Tz};
 
 /// One event as the Calendar keeps it (local dates and times)
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -104,14 +104,15 @@ impl When {
         match *self {
             When::Date(_) | When::Floating(_) => self.wall(),
             When::Utc(n) => conv(Utc.from_utc_datetime(&n)),
-            // a time that does not exist (the hour the clocks go forward) is
-            // taken one hour later, as calendars do
-            When::Zoned(n, tz) => match tz.from_local_datetime(&n).earliest().or_else(|| tz.from_local_datetime(&(n + Duration::hours(1))).earliest()) {
-                Some(t) => conv(t.with_timezone(&Utc)),
-                None => n,
-            },
+            When::Zoned(n, tz) => instant(n, tz).map_or(n, conv),
         }
     }
+}
+
+/// When the clock in `tz` says `n`. A time that does not exist (the hour the
+/// clocks go forward) is taken one hour later, as calendars do
+fn instant(n: NaiveDateTime, tz: Tz) -> Option<DateTime<Utc>> {
+    tz.from_local_datetime(&n).earliest().or_else(|| tz.from_local_datetime(&(n + Duration::hours(1))).earliest()).map(|t| t.with_timezone(&Utc))
 }
 
 /// Lines with their continuations joined (a line that starts with a space
@@ -659,14 +660,162 @@ fn time_lines(e: &IcsEvent, name: Option<&str>, convert: Option<(Tz, Tz)>, with_
         _ => start + Duration::hours(1),
     };
     let to_zone = |n: NaiveDateTime| match convert {
-        Some((from, to)) => from.from_local_datetime(&n).earliest().or_else(|| from.from_local_datetime(&(n + Duration::hours(1))).earliest()).map(|t| t.with_timezone(&to).naive_local()).unwrap_or(n),
+        Some((from, to)) => instant(n, from).map_or(n, |t| t.with_timezone(&to).naive_local()),
         None => n,
     };
-    let head = |k: &str| match name {
-        Some(z) => format!("{k};TZID={z}:"),
-        None => format!("{k}:"),
+    let line = |k: &str, n: NaiveDateTime| match name {
+        // UTC has a form of its own, with no zone to describe
+        Some("UTC") => format!("{k}:{}Z", dt_text(to_zone(n))),
+        Some(z) => format!("{k};TZID={z}:{}", dt_text(to_zone(n))),
+        None => format!("{k}:{}", dt_text(to_zone(n))),
     };
-    Some((format!("{}{}", head("DTSTART"), dt_text(to_zone(start))), with_end.then(|| format!("{}{}", head("DTEND"), dt_text(to_zone(end))))))
+    Some((line("DTSTART", start), with_end.then(|| line("DTEND", end))))
+}
+
+/// A change of a zone's clock: one part of a VTIMEZONE
+struct Shift {
+    /// The clock when it happens, as it was until then
+    at: NaiveDateTime,
+    /// Seconds ahead of UTC, before and after
+    from: i32,
+    to: i32,
+    summer: bool,
+    name: Option<String>,
+}
+
+fn offset(tz: Tz, at: DateTime<Utc>) -> i32 {
+    tz.offset_from_utc_datetime(&at.naive_utc()).fix().local_minus_utc()
+}
+
+/// The change of `tz` between `a` and `b`, a week apart at most. None: the
+/// offset is the same
+fn shift(tz: Tz, mut a: DateTime<Utc>, mut b: DateTime<Utc>) -> Option<(DateTime<Utc>, Shift)> {
+    let to = offset(tz, b);
+    if offset(tz, a) == to {
+        return None;
+    }
+    // `b` always has the new offset and `a` does not
+    while b - a > Duration::seconds(1) {
+        let mid = a + Duration::seconds((b - a).num_seconds() / 2);
+        if offset(tz, mid) == to { b = mid } else { a = mid }
+    }
+    let from = offset(tz, a);
+    Some((b, part(tz, b, b.naive_utc() + Duration::seconds(from.into()), from)))
+}
+
+/// What `tz` has from `t` on
+fn part(tz: Tz, t: DateTime<Utc>, at: NaiveDateTime, from: i32) -> Shift {
+    let o = tz.offset_from_utc_datetime(&t.naive_utc());
+    Shift { at, from, to: offset(tz, t), summer: o.dst_offset() > Duration::zero(), name: o.abbreviation().map(|n| n.to_string()) }
+}
+
+/// The changes of `tz` that say what its clock is from `start` to `end`:
+/// the last one before, those in between, and the next one if it comes
+/// within about a year
+fn shifts(tz: Tz, start: DateTime<Utc>, end: DateTime<Utc>) -> Vec<Shift> {
+    let week = Duration::weeks(1);
+    let old = DateTime::UNIX_EPOCH.min(start - week);
+    let before = std::iter::successors(Some(start), |t| Some(*t - week)).take_while(|t| *t > old).find_map(|t| shift(tz, t - week, t));
+    // none since 1970: the same as long as anyone asks
+    let first = before.map_or_else(|| part(tz, start, old.date_naive().and_time(chrono::NaiveTime::MIN), offset(tz, start)), |x| x.1);
+    let mut out = vec![first];
+    let mut t = start;
+    while t < end + Duration::days(400) {
+        match shift(tz, t, t + week) {
+            Some((at, s)) => {
+                out.push(s);
+                if at > end {
+                    break;
+                }
+                t = at;
+            }
+            None => t += week,
+        }
+    }
+    out
+}
+
+/// +HHMM, with seconds only where a zone had them
+fn offset_text(s: i32) -> String {
+    let (sign, a) = (if s < 0 { '-' } else { '+' }, s.abs());
+    let secs = if a % 60 > 0 { format!("{:02}", a % 60) } else { String::new() };
+    format!("{sign}{:02}{:02}{secs}", a / 3600, a / 60 % 60)
+}
+
+/// Its inverse
+fn offset_secs(t: &str) -> Option<i32> {
+    let t = t.trim();
+    let (sign, d) = (if t.starts_with('-') { -1 } else { 1 }, t.strip_prefix(['+', '-'])?);
+    let n = |r: std::ops::Range<usize>| d.get(r)?.parse::<i32>().ok();
+    Some(sign * (n(0..2)? * 3600 + n(2..4)? * 60 + n(4..6).unwrap_or(0)))
+}
+
+fn shift_lines(s: &Shift) -> Vec<String> {
+    let kind = if s.summer { "DAYLIGHT" } else { "STANDARD" };
+    let mut v = vec![format!("BEGIN:{kind}"), format!("DTSTART:{}", dt_text(s.at)), format!("TZOFFSETFROM:{}", offset_text(s.from)), format!("TZOFFSETTO:{}", offset_text(s.to))];
+    v.extend(s.name.as_ref().map(|n| format!("TZNAME:{}", escape(n))));
+    v.push(format!("END:{kind}"));
+    v
+}
+
+/// The changes a VTIMEZONE lists one by one: when (UTC) and the offset from
+/// then on. None: it has rules, or parts we cannot read
+fn listed(zone: &[Option<Prop>]) -> Option<Vec<(NaiveDateTime, i32)>> {
+    let mut out = Vec::new();
+    let (mut at, mut from, mut to) = (None, None, None);
+    for p in zone.iter().flatten() {
+        match p.name.as_str() {
+            "RRULE" | "RDATE" => return None,
+            "BEGIN" => (at, from, to) = (None, None, None),
+            "DTSTART" => at = when(&p.value, p).map(|w| w.wall()),
+            "TZOFFSETFROM" => from = offset_secs(&p.value),
+            "TZOFFSETTO" => to = offset_secs(&p.value),
+            "END" => out.push((at? - Duration::seconds(from?.into()), to?)),
+            _ => {}
+        }
+    }
+    Some(out)
+}
+
+/// `text` with a VTIMEZONE for the zone of these lines (`time_lines`). One
+/// that is there stays, line for line. If it only lists changes one by one,
+/// as ours do, and not those of the event's day, they are added to it
+fn with_zone(text: String, start: &str, end: Option<&str>, eol: &str) -> String {
+    let zoned = |l: &str| {
+        let p = prop(l)?;
+        let When::Zoned(n, tz) = when(&p.value, &p)? else { return None };
+        Some((p.param("TZID")?.to_string(), tz, instant(n, tz)?))
+    };
+    let Some((id, tz, a)) = zoned(start) else { return text };
+    let b = end.and_then(zoned).map_or(a, |x| x.2);
+    let g = groups(&text);
+    let props: Vec<Option<Prop>> = g.iter().map(|x| prop(&x.logical)).collect();
+    let is = |i: usize, name: &str, what: &str| props[i].as_ref().is_some_and(|p| p.name == name && p.value.trim().eq_ignore_ascii_case(what));
+    let there = (0..g.len()).filter(|i| is(*i, "BEGIN", "VTIMEZONE")).find_map(|i| {
+        let to = (i..g.len()).find(|j| is(*j, "END", "VTIMEZONE"))?;
+        props[i..to].iter().flatten().any(|p| p.name == "TZID" && unescape(&p.value) == id.trim()).then_some((i, to))
+    });
+    let (at, lines) = match there {
+        Some((i, to)) => {
+            let Some(has) = listed(&props[i + 1..to]) else { return text };
+            let right = |t: DateTime<Utc>| has.iter().filter(|(at, _)| *at <= t.naive_utc()).max_by_key(|x| x.0).is_some_and(|x| x.1 == offset(tz, t));
+            if right(a) && right(b) {
+                return text;
+            }
+            let new = shifts(tz, a, b).into_iter().filter(|s| !has.contains(&(s.at - Duration::seconds(s.from.into()), s.to)));
+            (to, new.flat_map(|s| shift_lines(&s)).collect::<Vec<_>>())
+        }
+        None => {
+            let Some(at) = (0..g.len()).find(|i| is(*i, "BEGIN", "VEVENT")) else { return text };
+            let mut v = vec!["BEGIN:VTIMEZONE".to_string(), format!("TZID:{}", escape(&id))];
+            v.extend(shifts(tz, a, b).iter().flat_map(shift_lines));
+            v.push("END:VTIMEZONE".into());
+            (at, v)
+        }
+    };
+    let new = lines.iter().map(|l| fold(l).replace("\r\n", eol)).collect::<String>();
+    let raw = |g: &[Group]| g.iter().map(|x| x.raw.as_str()).collect::<String>();
+    raw(&g[..at]) + &new + &raw(&g[at..])
 }
 
 fn alarm_lines(minutes: i32, title: &str) -> Vec<String> {
@@ -675,13 +824,15 @@ fn alarm_lines(minutes: i32, title: &str) -> Vec<String> {
 
 /// A whole calendar file with the one event. `tz` is the zone the times
 /// are in (an IANA name; anything else writes floating times); `stamp`
-/// is DTSTAMP, UTC as YYYYMMDDTHHMMSSZ
+/// is DTSTAMP, UTC as YYYYMMDDTHHMMSSZ. The zone is described with it
+/// (VTIMEZONE), only as far as this event needs
 pub fn write_event(e: &IcsEvent, tz: &str, stamp: &str) -> String {
     let zone_name = tz.parse::<Tz>().ok().map(|_| tz);
     let mut lines: Vec<String> = vec!["BEGIN:VCALENDAR".into(), "PRODID:-//Cheip OS//Calendar//EN".into(), "VERSION:2.0".into(), "BEGIN:VEVENT".into(), format!("UID:{}", e.uid), format!("DTSTAMP:{stamp}")];
-    if let Some((s, end)) = time_lines(e, zone_name, None, true) {
-        lines.push(s);
-        lines.extend(end);
+    let times = time_lines(e, zone_name, None, true);
+    if let Some((s, end)) = &times {
+        lines.push(s.clone());
+        lines.extend(end.clone());
     }
     lines.push(format!("SUMMARY:{}", escape(&e.title)));
     if !e.place.is_empty() {
@@ -692,7 +843,11 @@ pub fn write_event(e: &IcsEvent, tz: &str, stamp: &str) -> String {
     }
     lines.push("END:VEVENT".into());
     lines.push("END:VCALENDAR".into());
-    lines.iter().map(|l| fold(l)).collect()
+    let text = lines.iter().map(|l| fold(l)).collect();
+    match times {
+        Some((s, end)) => with_zone(text, &s, end.as_deref(), "\r\n"),
+        None => text,
+    }
 }
 
 /// A line of a file with the lines that continue it
@@ -751,7 +906,7 @@ pub const KEEP_ALARM: i32 = -1;
 /// `e.uid` changed to `e`: start, end, title, place and first alarm are
 /// written again, SEQUENCE and DTSTAMP bumped, every other line left byte
 /// for byte. The times of `e` are in `tz`; an event that has its own TZID
-/// keeps it. None when the event is not there or repeats (RRULE, RDATE,
+/// keeps it, and its VTIMEZONE (`with_zone`). None when the event is not there or repeats (RRULE, RDATE,
 /// RECURRENCE-ID)
 pub fn patch_event(raw: &str, e: &IcsEvent, tz: &str) -> Option<String> {
     let g = groups(raw);
@@ -918,7 +1073,7 @@ pub fn patch_event(raw: &str, e: &IcsEvent, tz: &str) -> Option<String> {
         out.push_str(&nl(&format!("DTSTAMP:{stamp}")));
     }
     out.extend(g[t..].iter().map(|x| x.raw.as_str()));
-    Some(out)
+    Some(with_zone(out, &start_line, end_line.as_deref(), eol))
 }
 
 /// What tells one version of the event `uid` from another, however the
@@ -1300,6 +1455,145 @@ mod tests {
         let e2 = IcsEvent { time: "16:30".into(), ..e };
         let out = patch_event(&raw_with("DTSTART;TZID=America/New_York:20261214T080000"), &e2, "Europe/Rome").unwrap();
         assert!(out.contains("DTSTART;TZID=America/New_York:20261214T103000\r\n"), "{out}");
+    }
+
+    /// A timed event and its text as `write_event` gives it
+    fn written(zone: &str, date: &str, time: &str, end: &str) -> (IcsEvent, String) {
+        let e = IcsEvent { uid: "z".into(), date: date.into(), time: time.into(), end: end.into(), title: "x".into(), ..Default::default() };
+        let text = write_event(&e, zone, "20261213T120000Z");
+        (e, text)
+    }
+
+    /// The VTIMEZONEs of a text
+    fn zones(text: &str) -> Vec<&str> {
+        text.split("BEGIN:VTIMEZONE\r\n").skip(1).map(|z| z.split("END:VTIMEZONE").next().unwrap()).collect()
+    }
+
+    fn piece(kind: &str, start: &str, from: &str, to: &str, name: &str) -> String {
+        // some zones have no letters, only their offset
+        let name = if name.is_empty() { String::new() } else { format!("TZNAME:{name}\r\n") };
+        format!("BEGIN:{kind}\r\nDTSTART:{start}\r\nTZOFFSETFROM:{from}\r\nTZOFFSETTO:{to}\r\n{name}END:{kind}\r\n")
+    }
+
+    /// The offset a reader that knows nothing but the text gives the wall
+    /// clock time `n`, in minutes
+    fn by_the_text(zone: &str, n: &str) -> i64 {
+        let line = |o: &str, k: &str| o.split("\r\n").find_map(|l| l.strip_prefix(k)).unwrap().to_string();
+        let mins = |t: String| (t[1..3].parse::<i64>().unwrap() * 60 + t[3..5].parse::<i64>().unwrap()) * if t.starts_with('-') { -1 } else { 1 };
+        let mut v: Vec<(String, i64)> = zone.split("BEGIN:").skip(1).map(|o| (line(o, "DTSTART:"), mins(line(o, "TZOFFSETTO:")))).collect();
+        v.sort();
+        v.iter().rev().find(|(at, _)| at.as_str() <= n).unwrap_or_else(|| panic!("{n} is before all of {v:?}")).1
+    }
+
+    #[test]
+    fn a_new_event_says_what_its_zone_is() {
+        let cet = |y: &str| piece("STANDARD", y, "+0200", "+0100", "CET");
+        let cest = |y: &str| piece("DAYLIGHT", y, "+0100", "+0200", "CEST");
+        for (zone, date, time, end, want) in [
+            // winter, summer, and over the hour that comes twice
+            ("Europe/Rome", "2026-12-14", "10:00", "11:30", cet("20261025T030000") + &cest("20270328T020000")),
+            ("Europe/Rome", "2026-07-10", "10:00", "11:30", cest("20260329T020000") + &cet("20261025T030000")),
+            ("Europe/Rome", "2026-10-25", "01:30", "04:00", cest("20260329T020000") + &cet("20261025T030000") + &cest("20270328T020000")),
+            // it starts, or ends, as the clock changes
+            ("Europe/Rome", "2027-03-28", "03:00", "04:00", cest("20270328T020000") + &cet("20271031T030000")),
+            ("Europe/Rome", "2027-03-28", "01:00", "03:00", cet("20261025T030000") + &cest("20270328T020000") + &cet("20271031T030000")),
+            ("Asia/Tokyo", "2026-12-14", "10:00", "11:30", piece("STANDARD", "19700101T000000", "+0900", "+0900", "JST")),
+            ("Asia/Kolkata", "2026-07-10", "10:00", "11:30", piece("STANDARD", "19700101T000000", "+0530", "+0530", "IST")),
+            // none any more, but once
+            ("Europe/Moscow", "2026-12-14", "10:00", "11:30", piece("STANDARD", "20141026T020000", "+0400", "+0300", "MSK")),
+            // the summer is in December
+            ("America/Santiago", "2026-12-14", "10:00", "11:30", piece("DAYLIGHT", "20260906T000000", "-0400", "-0300", "") + &piece("STANDARD", "20270404T000000", "-0300", "-0400", "")),
+            ("Australia/Sydney", "2026-12-14", "10:00", "11:30", piece("DAYLIGHT", "20261004T020000", "+1000", "+1100", "AEDT") + &piece("STANDARD", "20270404T030000", "+1100", "+1000", "AEST")),
+        ] {
+            let (_, text) = written(zone, date, time, end);
+            assert_eq!(zones(&text), [format!("TZID:{zone}\r\n{want}")], "{zone} {date} {time}");
+            assert!(text.find("END:VTIMEZONE").unwrap() < text.find("BEGIN:VEVENT").unwrap());
+            assert!(text.contains(&format!("DTSTART;TZID={zone}:")) && text.contains(&format!("DTEND;TZID={zone}:")));
+            let tz: Tz = zone.parse().unwrap();
+            let c = parse_with(&text, d("2026-01-01"), d("2027-12-31"), &|u| u.with_timezone(&tz).naive_local());
+            assert_eq!(c.events.len(), 1);
+            assert_eq!((c.events[0].date.as_str(), c.events[0].time.as_str(), c.events[0].end.as_str()), (date, time, end), "{zone}");
+        }
+        // a day has no zone
+        assert!(!write_event(&sample(true), "Europe/Rome", "x").contains("VTIMEZONE"));
+    }
+
+    #[test]
+    fn a_zone_says_the_right_time_all_year() {
+        for zone in ["Europe/Rome", "Europe/Dublin", "Africa/Casablanca", "Australia/Lord_Howe", "America/New_York", "Asia/Kathmandu", "Pacific/Auckland", "America/Nuuk", "Etc/GMT+5"] {
+            let tz: Tz = zone.parse().unwrap();
+            for day in 0..730 {
+                let date = d("2026-01-01") + Duration::days(day);
+                let (_, text) = written(zone, &date.format("%Y-%m-%d").to_string(), "12:00", "13:00");
+                let z = zones(&text);
+                assert_eq!(z.len(), 1);
+                for h in [12, 13] {
+                    let n = date.and_hms_opt(h, 0, 0).unwrap();
+                    let is = (n - tz.from_local_datetime(&n).unwrap().naive_utc()).num_minutes();
+                    assert_eq!(by_the_text(z[0], &dt_text(n)), is, "{zone} {n}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_phone_with_no_zone_writes_utc() {
+        let (e, text) = written("UTC", "2026-12-14", "10:00", "11:30");
+        assert!(text.contains("DTSTART:20261214T100000Z\r\nDTEND:20261214T113000Z\r\n") && !text.contains("TZID"), "{text}");
+        let out = patch_event(&text, &IcsEvent { time: "10:15".into(), ..e }, "UTC").unwrap();
+        assert!(out.contains("DTSTART:20261214T101500Z\r\nDTEND:20261214T113000Z\r\n") && !out.contains("TZID"), "{out}");
+    }
+
+    #[test]
+    fn a_moved_event_keeps_one_zone_that_is_right() {
+        let (e, mut text) = written("Europe/Rome", "2026-12-14", "10:00", "11:00");
+        for (n, date) in ["2027-07-10", "2028-01-10", "2028-01-11", "2026-08-01", "2028-07-01"].into_iter().enumerate() {
+            text = patch_event(&text, &IcsEvent { date: date.into(), ..e.clone() }, "Europe/Rome").unwrap();
+            let z = zones(&text);
+            assert_eq!(z.len(), 1, "{date}: {text}");
+            assert_eq!(z[0].matches("TZID:Europe/Rome").count(), 1);
+            let summer = ["07", "08"].contains(&&date[5..7]);
+            assert_eq!(by_the_text(z[0], &format!("{}T100000", date.replace('-', ""))), if summer { 120 } else { 60 }, "{date}: {}", z[0]);
+            assert!(version(&text, "z").unwrap().starts_with(&format!("z {} ", n + 1)));
+            // not the same change twice
+            let mut parts: Vec<&str> = z[0].split("BEGIN:").skip(1).collect();
+            let all = parts.len();
+            parts.sort();
+            parts.dedup();
+            assert_eq!(parts.len(), all, "{}", z[0]);
+        }
+        let other = set_uid(&text, "z", "y");
+        assert_eq!(zones(&other), zones(&text));
+    }
+
+    #[test]
+    fn a_patch_keeps_the_zones_of_others() {
+        let rome = "BEGIN:VTIMEZONE\r\nTZID:Europe/Rome\r\nX-LIC-LOCATION:Europe/Rome\r\nBEGIN:DAYLIGHT\r\nDTSTART:19700329T020000\r\nRRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200\r\nEND:DAYLIGHT\r\nBEGIN:STANDARD\r\nDTSTART:19701025T030000\r\nRRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n";
+        let odd = "BEGIN:VTIMEZONE\r\nTZID:Other\r\nBEGIN:STANDARD\r\nDTSTART:16010101T000000\r\nTZOFFSETFROM:+0300\r\nTZOFFSETTO:+0300\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n";
+        let e = IcsEvent { uid: "z".into(), date: "2027-07-10".into(), time: "14:00".into(), end: "15:00".into(), title: "x".into(), ..Default::default() };
+        // before the event or after it
+        for swap in [false, true] {
+            let ev = "BEGIN:VEVENT\r\nUID:z\r\nDTSTART;TZID=Europe/Rome:20261214T090000\r\nSUMMARY:x\r\nEND:VEVENT\r\n";
+            let body = if swap { format!("{ev}{odd}{rome}") } else { format!("{odd}{rome}{ev}") };
+            let out = patch_event(&format!("BEGIN:VCALENDAR\r\n{body}END:VCALENDAR\r\n"), &e, "Europe/Rome").unwrap();
+            assert!(out.contains(rome) && out.contains(odd), "{out}");
+            assert_eq!(zones(&out).len(), 2);
+        }
+        // there was none: an event of ours from before, one in UTC, one of
+        // Outlook's with Windows' name for its zone
+        for (line, id, minutes) in [("DTSTART;TZID=Europe/Rome:20261214T090000", "Europe/Rome", 120), ("DTSTART:20261214T080000Z", "Europe/Rome", 120), ("DTSTART;TZID=Eastern Standard Time:20261214T080000", "Eastern Standard Time", -240)] {
+            let out = patch_event(&raw_with(line), &e, "Europe/Rome").unwrap();
+            let z = zones(&out);
+            assert_eq!(z.len(), 1, "{out}");
+            assert!(z[0].starts_with(&format!("TZID:{id}\r\n")) && out.contains(&format!("DTSTART;TZID={id}:2027")), "{out}");
+            assert_eq!(by_the_text(z[0], "20270710T120000"), minutes);
+        }
+        // only line feeds: they stay
+        let out = patch_event(&raw_with("DTSTART:20261214T080000Z").replace("\r\n", "\n"), &e, "Europe/Rome").unwrap();
+        assert!(out.contains("BEGIN:VTIMEZONE\n") && !out.contains('\r'));
+        // no zone in an all-day event
+        let day = IcsEvent { all_day: true, time: String::new(), end: String::new(), ..e };
+        assert!(!patch_event(&raw_with("DTSTART;VALUE=DATE:20261214"), &day, "Europe/Rome").unwrap().contains("VTIMEZONE"));
     }
 
     /// The days an all-day event with these lines shows on

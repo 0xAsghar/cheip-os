@@ -3442,14 +3442,6 @@ msgstr "Aggiornamenti di Cheip OS, Android"
 msgid "App updates"
 msgstr "Aggiornamenti delle app"
 
-#: shell/src/calendar.rs
-msgid "Notes, messages, contacts, alarms"
-msgstr "Note, messaggi, contatti, sveglie"
-
-#: shell/src/calendar.rs
-msgid "Tap again to erase notes, messages, calls and alarms"
-msgstr "Tocca ancora per cancellare note, messaggi, chiamate e sveglie"
-
 #: shell/src/calendar.rs apps/maps/src/ui.rs:748 shell/src/ctl_clock.rs:201
 msgid "In"
 msgstr "Tra"
@@ -4034,63 +4026,63 @@ msgstr "Il microfono non ha registrato niente"
 msgid "Hold the microphone to record, let go to send"
 msgstr "Tieni premuto il microfono per registrare, lascia per inviare"
 
-#: shell/src/calsync.rs:49
+#: shell/src/calsync.rs:50
 msgid "Wrong username or password"
 msgstr "Nome utente o password errati"
 
-#: shell/src/calsync.rs:50 shell/src/ctl_accounts.rs:90
+#: shell/src/calsync.rs:51 shell/src/ctl_accounts.rs:90
 msgid "This server needs https://"
-msgstr "Per questo server serve https://"
+msgstr "Questo server richiede https://"
 
-#: shell/src/calsync.rs:51 shell/src/ctl_accounts.rs:343
+#: shell/src/calsync.rs:52 shell/src/ctl_accounts.rs:343
 msgid "No calendars found at this address"
 msgstr "Nessun calendario a questo indirizzo"
 
-#: shell/src/calsync.rs:52
+#: shell/src/calsync.rs:53
 msgid "The server is full"
 msgstr "Il server è pieno"
 
-#: shell/src/calsync.rs:54
+#: shell/src/calsync.rs:55
 msgid "No network"
 msgstr "Nessuna rete"
 
-#: shell/src/calsync.rs:55 shell/src/calsync.rs:564
+#: shell/src/calsync.rs:56 shell/src/calsync.rs:567
 msgid "The server did not answer"
 msgstr "Il server non ha risposto"
 
-#: shell/src/calsync.rs:276 shell/src/calsync.rs:386
+#: shell/src/calsync.rs:277 shell/src/calsync.rs:387
 msgid "“%1” could not be changed on the server."
 msgstr "Non è stato possibile modificare “%1” sul server."
 
-#: shell/src/calsync.rs:280
+#: shell/src/calsync.rs:281
 msgid "“%1” could not be saved to %2. It is kept on this phone."
 msgstr "Non è stato possibile salvare “%1” in %2. Resta su questo telefono."
 
-#: shell/src/calsync.rs:289
+#: shell/src/calsync.rs:290
 msgid "“%1” could not be moved to %2. It is back in %3."
 msgstr "Non è stato possibile spostare “%1” in %2. È tornato in %3."
 
-#: shell/src/calsync.rs:373 shell/src/calsync.rs:398
+#: shell/src/calsync.rs:374 shell/src/calsync.rs:399
 msgid "The server does not take “%1” yet. It is kept on this phone and tried again."
 msgstr "Il server non accetta ancora “%1”. Resta su questo telefono e si riproverà."
 
-#: shell/src/calsync.rs:381 shell/src/ctl_caldav.rs:575
+#: shell/src/calsync.rs:382 shell/src/ctl_caldav.rs:594
 msgid "“%1” was deleted on the server."
 msgstr "“%1” è stato eliminato sul server."
 
-#: shell/src/calsync.rs:398
+#: shell/src/calsync.rs:399
 msgid "The server does not delete “%1” yet. It is tried again."
 msgstr "Il server non elimina ancora “%1”. Si riproverà."
 
-#: shell/src/calsync.rs:601
+#: shell/src/calsync.rs:614
 msgid "The calendar could not be saved on the phone"
 msgstr "Non è stato possibile salvare il calendario sul telefono"
 
-#: shell/src/calsync.rs:954
+#: shell/src/calsync.rs:979
 msgid "“%1” could not be deleted: its calendar is no longer on the server."
 msgstr "Non è stato possibile eliminare “%1”: il suo calendario non è più sul server."
 
-#: shell/src/calsync.rs:957
+#: shell/src/calsync.rs:982
 msgid "The calendar of “%1” is no longer on the server. The event is kept on this phone."
 msgstr "Il calendario di “%1” non è più sul server. L'evento resta su questo telefono."
 
@@ -4236,11 +4228,11 @@ msgstr "Telecomando"
 
 #: shell/src/ctl_accounts.rs:81
 msgid "Write the server's address, like cloud.example.org"
-msgstr "Scrivi l'indirizzo del server, tipo cloud.example.org"
+msgstr "Scrivi l'indirizzo del server, per esempio cloud.example.org"
 
 #: shell/src/ctl_accounts.rs:111
 msgid "Write your email or username"
-msgstr "Scrivi la tua email o il nome utente"
+msgstr "Scrivi l'email o il nome utente"
 
 #: shell/src/ctl_accounts.rs:118 shell/src/ctl_accounts.rs:382
 msgid "Write the password"
@@ -4260,7 +4252,7 @@ msgstr "Ultima sincronizzazione: %1"
 
 #: shell/src/ctl_accounts.rs:204
 msgid "Its events leave this phone. Nothing is deleted on the server."
-msgstr "I suoi eventi vengono tolti da questo telefono. Sul server non si elimina niente."
+msgstr "I suoi eventi vengono tolti da questo telefono. Dal server non viene eliminato niente."
 
 #: shell/src/ctl_accounts.rs:207
 msgid "1 change made on this phone was not sent yet. It will be lost."
@@ -4316,7 +4308,7 @@ msgstr "Non è stato possibile cancellare la sua password da questo telefono"
 
 #: shell/src/ctl_accounts.rs:467
 msgid "Use an app password"
-msgstr "Usa una password per le app"
+msgstr "Usa una password specifica per le app"
 
 #: shell/src/ctl_appopts.rs:60
 msgid "Blocked numbers"
@@ -4490,23 +4482,23 @@ msgstr "Scegli un file .ics"
 msgid "Enter the password again: Settings > Accounts > Change password"
 msgstr "Scrivi di nuovo la password: Impostazioni > Account > Cambia password"
 
-#: shell/src/ctl_caldav.rs:548
+#: shell/src/ctl_caldav.rs:567
 msgid "This event is no longer there"
 msgstr "Questo evento non esiste più"
 
-#: shell/src/ctl_caldav.rs:571
+#: shell/src/ctl_caldav.rs:590
 msgid "“%1” can no longer be changed on this phone."
 msgstr "“%1” non si può più modificare su questo telefono."
 
-#: shell/src/ctl_caldav.rs:573
+#: shell/src/ctl_caldav.rs:592
 msgid "“%1” was changed on the server. The server copy is kept."
-msgstr "“%1” è stato modificato sul server. Si tiene la copia del server."
+msgstr "“%1” è stato modificato sul server. Resta la versione del server."
 
-#: shell/src/ctl_caldav.rs:587
+#: shell/src/ctl_caldav.rs:606
 msgid "This event could not be changed. Update your calendars and try again"
 msgstr "Non è stato possibile modificare l'evento. Aggiorna i calendari e riprova"
 
-#: shell/src/ctl_caldav.rs:661
+#: shell/src/ctl_caldav.rs:680
 msgid "Event deleted"
 msgstr "Evento eliminato"
 

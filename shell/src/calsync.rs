@@ -1462,6 +1462,7 @@ mod tests {
         left: Cell<i32>,
         /// runs when a calendar's file is written
         saving: RefCell<Option<Box<dyn Fn(&Phone)>>>,
+        zone: RefCell<String>,
     }
 
     impl Desk for Phone {
@@ -1496,7 +1497,7 @@ mod tests {
         fn with_store(mut s: Store) -> Phone {
             s.add_account(Account { kind: "caldav".into(), user: "ada".into(), server: "https://dav.example.test/".into(), home: HOME.into(), cal: true, ..Default::default() });
             let _ = s.set_account_cals("a1", &[RemoteCal { href: URL.into(), name: "Work".into(), writable: true, ..Default::default() }]);
-            Phone { store: RefCell::new(s), files: Default::default(), full: Cell::new(false), left: Cell::new(1000), saving: RefCell::new(None) }
+            Phone { store: RefCell::new(s), files: Default::default(), full: Cell::new(false), left: Cell::new(1000), saving: RefCell::new(None), zone: RefCell::new(ZONE.into()) }
         }
         fn new() -> Phone {
             Self::with_store(Store::memory(Data::default()))
@@ -1549,7 +1550,7 @@ mod tests {
                 Change::Save { cal, .. } => s.data.account_cals.iter().find(|c| Some(&c.id) == cal.as_ref()).cloned(),
                 _ => None,
             };
-            Ok(match prepare(&e, base.as_ref(), &ch, to.as_ref(), ZONE, LATER, wait.is_some()) {
+            Ok(match prepare(&e, base.as_ref(), &ch, to.as_ref(), &self.zone.borrow(), LATER, wait.is_some()) {
                 Prepared::Ready(r) => commit(&mut s, &e, &wait, *r),
                 Prepared::Stale => Applied::Stale,
                 Prepared::Refused => Applied::Refused,
@@ -3250,7 +3251,8 @@ mod tests {
     /// deleted at the end. For a test account that has a calendar already:
     /// `CHEIP_DAV_URL=... CHEIP_DAV_USER=... CHEIP_DAV_PASS=... cargo test
     /// --no-default-features --features screens --lib live_round_trip --
-    /// --ignored`. Without the three it does nothing
+    /// --ignored`. Without the three it does nothing. With `TZ=Europe/Rome`
+    /// the times have a zone, as on a phone
     #[cfg(feature = "native")]
     #[test]
     #[ignore = "needs a CalDAV server"]
@@ -3284,7 +3286,9 @@ mod tests {
             dev("DELETE", &cal, "");
         });
 
+        let zone = var("TZ").filter(|z| z.parse::<chrono_tz::Tz>().is_ok()).unwrap_or_else(|| ZONE.into());
         let p = Phone::new();
+        *p.zone.borrow_mut() = zone.clone();
         {
             let mut s = p.store.borrow_mut();
             s.data.accounts[0].home = found.home.clone();
@@ -3296,7 +3300,7 @@ mod tests {
         let id = p.store.borrow().data.account_cals.iter().find(|c| c.shown).expect("the new calendar is listed").id.clone();
         let cut = Cut(&http, Cell::new(""));
         let sync = || {
-            let o = run_account(&cut, &p, "a1", ZONE, today(), 1000);
+            let o = run_account(&cut, &p, "a1", &zone, today(), 1000);
             (o.toasts, o.error)
         };
         let fine = (Vec::new(), None);
@@ -3305,14 +3309,25 @@ mod tests {
         assert_eq!(sync(), fine);
 
         // a new event, its answer lost, changed again before the next sync
-        assert!(add_event(&mut p.store.borrow_mut(), &id, "2026-12-29", "09:00", "New", 30, ZONE, LATER));
+        assert!(add_event(&mut p.store.borrow_mut(), &id, "2026-12-29", "09:00", "New", 30, &zone, LATER));
         cut.1.set("PUT");
         assert!(sync().1.is_some());
         p.rename("New", "New 2");
         assert_eq!(sync(), fine);
         settled(&["New 2"]);
         let mine = p.event("New 2").href;
-        assert!(there(&mine).unwrap().contains("SUMMARY:New 2"));
+        let zones = usize::from(!zone.is_empty());
+        let is = |time: &str| {
+            let raw = there(&mine).unwrap();
+            assert!(raw.contains("SUMMARY:New 2"));
+            assert_eq!(raw.matches("BEGIN:VTIMEZONE").count(), zones, "{raw}");
+            assert_eq!(single(&raw, &p.event("New 2").uid).unwrap().time, time, "{raw}");
+        };
+        is("09:00");
+        assert_eq!(p.change("New 2", save("14:30", "New 2", None, &id)), Applied::Done);
+        assert_eq!(sync(), fine);
+        settled(&["New 2"]);
+        is("14:30");
 
         // theirs: comes, is changed here, and keeps its own lines
         let a = format!("{cal}a.ics");
@@ -3351,7 +3366,7 @@ mod tests {
         assert!(!p.store.borrow().data.account_cals.iter().find(|c| c.id == id).unwrap().sync_token.starts_with("data:"));
 
         // the calendar goes while an event of it waits
-        assert!(add_event(&mut p.store.borrow_mut(), &id, "2026-12-29", "09:00", "Kept", 30, ZONE, LATER));
+        assert!(add_event(&mut p.store.borrow_mut(), &id, "2026-12-29", "09:00", "Kept", 30, &zone, LATER));
         assert!(dev("DELETE", &cal, "").status < 300);
         let (toasts, error) = sync();
         assert!(toasts.len() == 1 && toasts[0].starts_with("“Kept” could not be saved to ") && error.is_none(), "{toasts:?} {error:?}");

@@ -46,7 +46,8 @@ pub fn picked(d: &Data, id: &str, own: Option<&str>) -> Choice {
     let all = choices(d, own.unwrap_or_default());
     let find = |id: &str| all.iter().find(|c| c.id == id).cloned();
     let own = own.unwrap_or_default();
-    // its calendar is gone: if the event is still there, it is on this phone
+    // its calendar is gone and so is the event, or it would be where the
+    // event is now (`ctl_caldav::opened_cal`)
     find(id).or_else(|| find(own)).unwrap_or_else(|| Choice { id: own.into(), ..all[0].clone() })
 }
 
@@ -185,7 +186,7 @@ mod tests {
         for own in ["a1/c2", "a1/c3", "a9/c9"] {
             assert_eq!(pick(&d, own, Some(own)), own);
         }
-        assert_eq!(picked(&d, "a9/c9", Some("a9/c9")).name, "On this phone", "if the event is still there, it is here");
+        assert_eq!(picked(&d, "a9/c9", Some("a9/c9")).name, "On this phone", "nothing better to say, but no move");
         d.account_cals.clear();
         assert_eq!(pick(&d, "a1/c1", Some("a1/c1")), "a1/c1");
     }

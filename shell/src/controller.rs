@@ -4162,7 +4162,7 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
     calg.on_open_event(with!(ui, st, |ui, s, e| {
         // the list may be older than the store: what it says of the calendar
         // counts only when the event is gone
-        let (cal, remind) = crate::ctl_caldav::open_event(&s.store, e.id as i64, &e.time, &e.title).unwrap_or((e.cal.to_string(), e.remind));
+        let (cal, remind) = crate::ctl_caldav::open_event(&s.store, e.id as i64, (!e.all_day).then_some(e.time.as_str()), &e.title).unwrap_or((e.cal.to_string(), e.remind));
         let c = ui.global::<Cal>();
         c.set_ev_remind(remind);
         c.set_ev_choice(crate::CalChoice { id: cal.into(), ..Default::default() });

@@ -109,13 +109,13 @@ pub fn push_accounts(ui: &AppWindow, d: &Data) {
     if !same {
         c.set_accounts(controller::model(accounts.into_iter().map(|(name, cals)| CalAccountItem { name: name.into(), cals: controller::model(cals) }).collect()));
     }
-    let own = crate::ctl_caldav::opened_cal();
+    let (own, choice) = crate::ctl_caldav::opened_cal(d, &c.get_ev_choice().id);
     let item = |c: calview::Choice| CalChoice { id: c.id.into(), name: c.name.into(), account: c.account.into(), color: color(&c.color) };
     let choices: Vec<CalChoice> = calview::choices(d, own.as_deref().unwrap_or_default()).into_iter().map(item).collect();
     if !c.get_choices().iter().eq(choices.iter().cloned()) {
         c.set_choices(controller::model(choices));
     }
-    c.set_ev_choice(item(calview::picked(d, &c.get_ev_choice().id, own.as_deref())));
+    c.set_ev_choice(item(calview::picked(d, &choice, own.as_deref())));
 }
 
 /// A calendar's switch, in the list that is on screen: made again, the
