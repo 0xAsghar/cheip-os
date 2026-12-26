@@ -47,9 +47,25 @@ pub fn save(cal: &str, items: &[Item]) -> bool {
     save_in(&dir(), cal, items)
 }
 
-/// Forgets what is kept of a calendar
-pub fn remove(cal: &str) {
-    remove_in(&dir(), cal);
+/// Drops the files of these calendars: removed ones, and new ones whose id
+/// was used before a data.json was lost (`Store::set_account_cals`)
+pub fn forget(cals: &[String]) {
+    forget_in(&dir(), cals);
+}
+
+/// Drops every calendar's file, also those no calendar knows of
+pub fn remove_all() {
+    remove_all_in(&dir());
+}
+
+fn forget_in(dir: &Path, cals: &[String]) {
+    for c in cals {
+        remove_in(dir, c);
+    }
+}
+
+fn remove_all_in(dir: &Path) {
+    let _ = fs::remove_dir_all(dir);
 }
 
 fn load_in(dir: &Path, cal: &str) -> Option<Vec<Item>> {
@@ -186,6 +202,23 @@ mod tests {
         remove_in(&d, "a1/c1");
         assert!(!d.join("a1_c1.json").exists());
         remove_in(&d, "a1/c1");
+        let _ = fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn forgets_some_or_all() {
+        let d = temp("forget");
+        for c in ["a1/c1", "a1/c2", "a2/c3"] {
+            assert!(save_in(&d, c, &[]));
+        }
+        forget_in(&d, &["a1/c1".to_string(), "a2/c3".to_string(), "a9/c9".to_string()]);
+        assert_eq!((load_in(&d, "a1/c1"), load_in(&d, "a1/c2"), load_in(&d, "a2/c3")), (None, Some(vec![]), None));
+        // also a file no calendar knows of any more
+        remove_all_in(&d);
+        assert!(!d.exists());
+        remove_all_in(&d);
+        // and the next save makes the folder again
+        assert!(save_in(&d, "a1/c1", &[]));
         let _ = fs::remove_dir_all(d);
     }
 

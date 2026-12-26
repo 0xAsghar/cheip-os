@@ -20,12 +20,17 @@ pub fn pass(_id: &str) -> Option<String> {
 }
 
 /// Keep an account's password, or forget it (None). False when the vault
-/// is locked: it is then kept nowhere
+/// is locked or could not be written: the password is then kept nowhere,
+/// and an account just added must not be kept either
+/// (`Store::remove_account`). A password left under the same id by an
+/// account of before would otherwise go to the new one's server
+#[must_use = "an account without its password must not be kept"]
 #[cfg(feature = "native")]
 pub fn set_pass(id: &str, pass: Option<&str>) -> bool {
     crate::vault::set(&vault_key(id), pass)
 }
 
+#[must_use = "an account without its password must not be kept"]
 #[cfg(not(feature = "native"))]
 pub fn set_pass(_id: &str, _pass: Option<&str>) -> bool {
     false

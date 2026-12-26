@@ -179,28 +179,26 @@ pub const OPTIONAL_APPS: [&str; 8] = ["music", "radio", "weather", "2048", "towe
 /// alarms, plus Settings and the Store (without them nothing could be put back)
 pub const FIXED_APPS: [&str; 6] = ["phone", "messages", "clock", "settings", "store", "detox"];
 
+/// The Calendar's data with its secrets and files. `accounts`: the accounts
+/// and their passwords go as well
+pub fn wipe_calendar(d: &mut crate::store::Data, accounts: bool) {
+    d.wipe_calendar(accounts);
+    #[cfg(feature = "native")]
+    {
+        crate::vault::forget("cal_link:");
+        if accounts {
+            crate::vault::forget("account_pass:");
+        }
+    }
+    crate::bg(crate::calcache::remove_all);
+}
+
 /// An uninstalled app leaves nothing behind: its data and settings go with it
 pub fn wipe_app_data(d: &mut crate::store::Data, id: &str) {
     match id {
         "notes" => d.notes.clear(),
-        "calendar" => {
-            d.events.clear();
-            #[cfg(feature = "native")]
-            for l in &d.cal_links {
-                crate::vault::set(&format!("cal_link:{}", l.id), None);
-            }
-            d.cal_links.clear();
-            // the accounts are Settings' own: they stay, and their calendars
-            // come again from nothing. Unsent changes go
-            d.pending.clear();
-            for c in &mut d.account_cals {
-                crate::calcache::remove(&c.id);
-                c.forget_sync();
-            }
-            for a in &mut d.accounts {
-                a.last_sync = 0;
-            }
-        }
+        // the accounts are Settings' own: they stay
+        "calendar" => wipe_calendar(d, false),
         "browser" => d.bookmarks.clear(),
         "weather" => d.cities.clear(),
         #[cfg(feature = "native")]

@@ -1616,7 +1616,7 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
                 d.messages.clear();
                 d.calls.clear();
                 d.contacts.clear();
-                d.events.clear();
+                crate::controller::wipe_calendar(d, true);
                 d.alarms.clear();
                 s.store.save();
                 crate::ctl_clock::push_alarms(&ui, &[]);
