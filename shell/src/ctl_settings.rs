@@ -1190,6 +1190,12 @@ pub fn push_page(ui: &AppWindow, st: &State, page: &str) {
 /// The entries of the main list
 const ENTRIES: [&str; 17] = ["network", "devices", "apps", "notifications", "battery", "storage", "sound", "display", "style", "a11y", "security", "accounts", "location", "android", "system", "update", "about"];
 
+/// The entry of the main list to mark (wide screens) when `page` opens, also
+/// when it was not picked there. "": none, and no old mark stays
+fn entry_of(page: &str) -> &str {
+    if ENTRIES.contains(&page) { page } else { "" }
+}
+
 /// Pages made of generated rows: their rows are searched one by one
 const GEN_PAGES: [&str; 16] = ["network", "devices", "apps", "notifications", "display", "nightlight", "security", "lockscreen", "accounts", "location", "system", "gestures", "datetime", "reset", "developer", "about"];
 /// Hand-made pages: searched by title and these words
@@ -1249,6 +1255,7 @@ fn search(ui: &AppWindow, st: &State, q: &str) -> Vec<SRow> {
 pub fn go(ui: &AppWindow, page: &str) {
     STACK.with(|k| *k.borrow_mut() = if page.is_empty() { vec![] } else { vec![page.to_string()] });
     crate::ctl_accounts::page_shown(ui, page);
+    ui.global::<Settings>().set_entry(entry_of(page).into());
     ui.global::<Settings>().set_page(page.into());
 }
 
@@ -1494,10 +1501,7 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
     s.on_open_page(with!(ui, st, |ui, s, page| {
         STACK.with(|k| *k.borrow_mut() = if page.is_empty() { vec![] } else { vec![page.to_string()] });
         ERASE_ARMED.with(|e| e.set(false));
-        // wide screens: the list marks it, also when it was not picked there
-        if ENTRIES.contains(&page.as_str()) {
-            ui.global::<Settings>().set_entry(page.clone());
-        }
+        ui.global::<Settings>().set_entry(entry_of(&page).into());
         show(&ui, &s);
         if page.as_str() == "display" {
             apply_frame_rate(&ui, &s);
@@ -2036,4 +2040,16 @@ pub fn busy_while(key: &str, work: impl FnOnce() + Send + 'static) {
             }
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_marked_entry_goes_with_the_page() {
+        assert_eq!(entry_of("accounts"), "accounts");
+        assert_eq!(entry_of("wifi"), "", "no old mark stays");
+        assert_eq!(entry_of(""), "");
+    }
 }

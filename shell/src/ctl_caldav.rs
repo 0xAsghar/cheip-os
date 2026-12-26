@@ -41,6 +41,12 @@ struct Turns {
 }
 
 impl Turns {
+    /// The user asks for one that waits already: now it says what goes wrong
+    fn louder(&mut self, id: &str) {
+        if let Some(loud) = self.again.get_mut(id) {
+            *loud = true;
+        }
+    }
     fn ask(&mut self, ids: Vec<String>, loud: bool) {
         for id in ids {
             *self.again.entry(id).or_default() |= loud;
@@ -72,6 +78,10 @@ const TRIES: u32 = 10;
 
 const NO_PERM: &str = "The Network permission is off for Calendar in Settings > Apps";
 
+fn no_pass() -> String {
+    tr("Enter the password again: Settings > Accounts > Change password")
+}
+
 pub fn busy() -> bool {
     BUSY.load(Ordering::SeqCst)
 }
@@ -85,6 +95,11 @@ pub fn syncing(account: &str) -> bool {
     turns().has(account)
 }
 
+/// The user asks for a sync that waits for its turn already
+pub fn louder(account: &str) {
+    turns().louder(account);
+}
+
 /// No sync of this account until `release`
 pub fn hold(account: &str) {
     turns().held.insert(account.into());
@@ -94,6 +109,12 @@ pub fn hold(account: &str) {
 pub fn release(st: &Shared, account: &str) {
     turns().held.remove(account);
     sync_account(st, account, false);
+    // it did not start (no permission, screen off): no wheel stays
+    if !syncing(account) {
+        if let Some(ui) = controller::ui_handle() {
+            crate::ctl_accounts::synced(&ui);
+        }
+    }
 }
 
 fn standby() -> bool {
@@ -214,6 +235,44 @@ fn toast(text: &str) {
     }
 }
 
+/// The accounts with their passwords, and those that have none. `open`: the
+/// vault is; locked, nobody knows
+fn with_pass(there: Vec<Account>, open: bool, pass: impl Fn(&str) -> Option<String>) -> (Vec<(Account, String)>, Vec<String>) {
+    let (mut jobs, mut none) = (Vec::new(), Vec::new());
+    for a in there {
+        match pass(&a.id) {
+            Some(p) => jobs.push((a, p)),
+            None if open => none.push(a.id),
+            None => {}
+        }
+    }
+    (jobs, none)
+}
+
+fn vault_open() -> bool {
+    #[cfg(feature = "native")]
+    return crate::vault::unlocked();
+    #[cfg(not(feature = "native"))]
+    false
+}
+
+/// Says on the accounts that their password must be written again. False:
+/// they say so already
+fn ask_pass(s: &mut Store, ids: &[String]) -> bool {
+    let text = no_pass();
+    let mut new = false;
+    for a in s.data.accounts.iter_mut().filter(|a| ids.contains(&a.id) && a.error != text) {
+        a.error = text.clone();
+        new = true;
+    }
+    new
+}
+
+/// What an account is called in a message
+fn called(a: &Account) -> &str {
+    if a.label.is_empty() { &a.user } else { &a.label }
+}
+
 /// The accounts used for the Calendar whose last good sync is `older`
 /// seconds ago (0: all)
 fn due(accounts: &[Account], older: i64, now: i64) -> Vec<String> {
@@ -288,11 +347,27 @@ fn start(st: &Shared, ids: Vec<String>, loud: bool, must: bool) {
         BUSY.store(false, Ordering::SeqCst);
         return;
     }
-    let jobs: Vec<(Account, String)> = there.into_iter().filter_map(|a| crate::accounts::pass(&a.id).map(|p| (a, p))).collect();
+    // asked first: an unlock in between must not look like a lost password
+    let open = vault_open();
+    let names: BTreeMap<String, String> = there.iter().map(|a| (a.id.clone(), called(a).to_string())).collect();
+    let (jobs, none) = with_pass(there, open, crate::accounts::pass);
+    if !none.is_empty() {
+        if let Ok(mut s) = st.try_borrow_mut() {
+            if ask_pass(&mut s.store, &none) {
+                s.store.save();
+            }
+        }
+        if let Some(ui) = controller::ui_handle() {
+            crate::ctl_accounts::synced(&ui);
+        }
+        if loud {
+            none.iter().for_each(|id| tell(format!("{}: {}", names[id], no_pass())));
+        }
+    }
     // the passwords are in the vault: still locked until the first unlock
     if jobs.is_empty() {
         BUSY.store(false, Ordering::SeqCst);
-        if loud {
+        if loud && none.is_empty() {
             toast("Unlock the phone to update your calendars");
         }
         return;
@@ -321,7 +396,7 @@ fn run(jobs: Vec<(Account, String)>, loud: bool) {
         let now = Local::now();
         let mut out = calsync::run_account(&http, &Ui, &a.id, &zone, now.date_naive(), now.timestamp());
         if let Some(e) = out.error.filter(|_| loud) {
-            out.toasts.push(format!("{}: {e}", if a.label.is_empty() { &a.user } else { &a.label }));
+            out.toasts.push(format!("{}: {e}", called(&a)));
         }
         say(out.toasts);
         more.extend(out.more);
@@ -705,6 +780,31 @@ mod tests {
         assert_eq!(last(&s).as_deref(), Some("a1/c1"));
         assert!(add_new(&mut s, "", "2026-12-28", "11:00", "New", 0));
         assert_eq!(last(&s).as_deref(), Some(""));
+    }
+
+    #[test]
+    fn asking_for_a_waiting_account_makes_it_loud() {
+        let mut t = Turns::default();
+        t.ask(ids(&["a1"]), false);
+        t.louder("a1");
+        t.louder("a2");
+        assert_eq!(t.next(&accounts(&["a1", "a2"])), (ids(&["a1"]), true), "and asks for no other");
+    }
+
+    #[test]
+    fn a_missing_password_is_not_a_locked_phone() {
+        let there = || accounts(&["a1", "a2"]);
+        let pass = |id: &str| (id == "a1").then(|| "p".to_string());
+        let names = |v: Vec<(Account, String)>| v.into_iter().map(|(a, _)| a.id).collect::<Vec<_>>();
+        let (jobs, none) = with_pass(there(), true, pass);
+        assert_eq!((names(jobs), none), (ids(&["a1"]), ids(&["a2"])));
+        let (jobs, none) = with_pass(there(), false, |_| None);
+        assert_eq!((names(jobs), none), (vec![], vec![]), "locked: nobody knows");
+        let mut s = Store::memory(crate::store::Data { accounts: there(), ..Default::default() });
+        assert!(ask_pass(&mut s, &ids(&["a2"])));
+        assert_eq!(s.data.accounts[1].error, "Enter the password again: Settings > Accounts > Change password");
+        assert_eq!(s.data.accounts[0].error, "");
+        assert!(!ask_pass(&mut s, &ids(&["a2"])), "said already");
     }
 
     fn save_title(t: &str) -> Change {

@@ -283,7 +283,9 @@ pub fn ask_remove(ui: &AppWindow, st: &State, id: &str) {
 /// The "Sync now" row. Call it with the state free
 pub fn sync(ui: &AppWindow, st: &Shared, id: &str) {
     if ctl_caldav::syncing(id) {
-        return;
+        // one that waits quietly says now what goes wrong
+        ctl_caldav::louder(id);
+        return synced(ui);
     }
     // says so by itself when it cannot (no permission, vault locked).
     // While another account syncs, this one is next
