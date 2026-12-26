@@ -147,6 +147,10 @@ pub struct AccountCal {
     pub shown: bool,
     /// The day (YYYY-MM-DD) of the last complete look at the whole window
     pub last_daily: String,
+    /// Not in the server's last list, but changes wait for it: they are
+    /// held, and given up only if the next list lacks it too
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub missing: bool,
 }
 
 fn yes() -> bool {
@@ -494,6 +498,7 @@ impl Data {
         }
         for c in &mut self.account_cals {
             c.forget_sync();
+            c.missing = false;
         }
         for a in &mut self.accounts {
             a.last_sync = 0;
@@ -872,8 +877,9 @@ impl Store {
 
     /// The account's calendars as the server lists them now. A known one
     /// (same href) keeps its id, `shown` and where its sync got to; one no
-    /// longer listed goes with its events and unsent changes. An empty list
-    /// changes nothing: a bad answer must not cost the calendars.
+    /// longer listed goes with its events and unsent changes, or stays when
+    /// it is marked `missing`. An empty list changes nothing: a bad answer
+    /// must not cost the calendars.
     ///
     /// Gives the ids whose file must go (`calcache::forget`, in the
     /// background, before the next sync): the calendars dropped, and the new
@@ -887,7 +893,7 @@ impl Store {
         }
         let used = self.data.account_cals.iter().filter_map(|c| c.id.rsplit_once("/c")?.1.parse().ok()).max().unwrap_or(0);
         self.data.last_account_cal = self.data.last_account_cal.max(used);
-        let mut stale = self.drop_account_cals(|c| c.account == account && !list.iter().any(|r| r.href == c.href)).cals;
+        let mut stale = self.drop_account_cals(|c| c.account == account && !c.missing && !list.iter().any(|r| r.href == c.href)).cals;
         for r in list {
             let at = match self.data.account_cals.iter().position(|c| c.account == account && c.href == r.href) {
                 Some(i) => i,
@@ -904,6 +910,7 @@ impl Store {
             c.name = r.name.clone();
             c.color = r.color.clone();
             c.writable = r.writable;
+            c.missing = false;
         }
         stale
     }
@@ -1937,9 +1944,19 @@ mod tests {
         s.data.accounts[0].last_sync = 5;
         let c = &mut s.data.account_cals[0];
         (c.shown, c.ctag, c.sync_token, c.last_daily) = (false, "g".into(), "t".into(), "2026-12-26".into());
+        c.missing = true;
         s.set_account_events("a1/c1", &[on_server("a", "2026-12-02", "10:00", "A")]);
         s.queue(put("a", "1", "A", false));
         s
+    }
+
+    #[test]
+    fn a_missing_calendar_in_the_file() {
+        // a file of before has no such mark, and it is written only when set
+        let old: AccountCal = serde_json::from_str(r#"{"id":"a1/c1","account":"a1","href":"https://dav.example.test/c/"}"#).unwrap();
+        assert!(!old.missing && old.shown && !serde_json::to_string(&old).unwrap().contains("missing"));
+        let new = AccountCal { missing: true, ..old };
+        assert_eq!(serde_json::from_str::<AccountCal>(&serde_json::to_string(&new).unwrap()).unwrap(), new);
     }
 
     #[test]
@@ -1950,6 +1967,7 @@ mod tests {
         assert_eq!((s.data.accounts.len(), s.data.accounts[0].last_sync), (1, 0));
         let c = &s.data.account_cals[0];
         assert_eq!((c.ctag.as_str(), c.sync_token.as_str(), c.last_daily.as_str(), c.shown), ("", "", "", false), "all comes again");
+        assert!(!c.missing, "nothing waits for it any more");
     }
 
     #[test]

@@ -112,6 +112,9 @@ pub struct Entry {
     /// the response's own status, 0 when it has only propstats. In a sync
     /// report only a 404 here means deleted (RFC 6578)
     pub own_status: u16,
+    /// the server had trouble with it, or with some of its props: what is
+    /// not here may well be there
+    pub failed: bool,
     pub etag: String,
     pub ctag: String,
     pub sync_token: String,
@@ -138,6 +141,12 @@ const NS_DAV: &str = "DAV:";
 const NS_CAL: &str = "urn:ietf:params:xml:ns:caldav";
 const NS_CS: &str = "http://calendarserver.org/ns/";
 const NS_APPLE: &str = "http://apple.com/ns/ical/";
+
+/// A status that says nothing of what is there: later it may be fine
+#[cfg(feature = "native")]
+fn not_now(status: u16) -> bool {
+    matches!(status, 408 | 423 | 425 | 429 | 500..)
+}
 
 /// `HTTP/1.1 404 Not Found` -> 404
 fn status_code(line: &str) -> u16 {
@@ -193,6 +202,7 @@ pub fn parse_multi(xml: &str) -> Result<Multi, String> {
             if first == 0 {
                 first = code;
             }
+            e.failed |= not_now(code);
             if code != 200 {
                 continue;
             }
@@ -221,6 +231,7 @@ pub fn parse_multi(xml: &str) -> Result<Multi, String> {
             }
         }
         e.own_status = child(&n, NS_DAV, "status").map(|s| status_code(&text(&s))).unwrap_or(0);
+        e.failed |= not_now(e.own_status);
         if e.status == 0 {
             e.status = if e.own_status != 0 { e.own_status } else { first };
         }

@@ -13,6 +13,7 @@
 
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, Offset, TimeZone, Utc, Weekday};
 use chrono_tz::{OffsetComponents, OffsetName, Tz};
+use std::collections::HashSet;
 
 /// One event as the Calendar keeps it (local dates and times)
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -294,6 +295,13 @@ struct Rule {
     wkst: Weekday,
 }
 
+/// The days BYSETPOS leaves of a week, month or year
+struct Period {
+    first: NaiveDate,
+    last: NaiveDate,
+    chosen: HashSet<NaiveDate>,
+}
+
 fn weekday(s: &str) -> Option<Weekday> {
     Some(match s {
         "MO" => Weekday::Mon,
@@ -307,7 +315,24 @@ fn weekday(s: &str) -> Option<Weekday> {
     })
 }
 
+/// The good values of a list in a rule, each once. None when values were
+/// given and not one is good: when it repeats is not known then
+fn values<T: PartialEq>(list: &str, good: impl Fn(&str) -> Option<T>, order: impl Fn(&T) -> i64) -> Option<Vec<T>> {
+    let mut v: Vec<T> = list.split(',').filter_map(|x| good(x.trim())).collect();
+    v.sort_by_key(order);
+    v.dedup();
+    (list.is_empty() || !v.is_empty()).then_some(v)
+}
+
+/// "MO", "2TU", "-1FR"
+fn day_of_week(s: &str) -> Option<(i32, Weekday)> {
+    let (n, w) = s.split_at_checked(s.len().saturating_sub(2))?;
+    let n = if n.is_empty() || n == "+" { 0 } else { n.parse().ok().filter(|n: &i32| (1..=53).contains(&n.abs()))? };
+    Some((n, weekday(w)?))
+}
+
 fn rule(v: &str, tzid: &Prop) -> Option<Rule> {
+    let number = |most: i32| move |x: &str| x.parse::<i32>().ok().filter(|n| (-most..=most).contains(n) && *n != 0);
     let mut r = Rule { freq: Freq::Daily, interval: 1, count: None, until: None, byday: vec![], bymonthday: vec![], bymonth: vec![], bysetpos: vec![], wkst: Weekday::Mon };
     let mut freq = None;
     for part in v.split(';') {
@@ -327,25 +352,22 @@ fn rule(v: &str, tzid: &Prop) -> Option<Rule> {
             "INTERVAL" => r.interval = val.parse::<i64>().ok().filter(|n| *n > 0).unwrap_or(1),
             "COUNT" => r.count = val.parse().ok(),
             "UNTIL" => r.until = when(&val, &Prop { name: String::new(), params: tzid.params.clone(), value: String::new() }),
-            "BYDAY" => {
-                r.byday = val
-                    .split(',')
-                    .filter_map(|d| {
-                        let d = d.trim();
-                        let (n, w) = d.split_at(d.len().saturating_sub(2));
-                        Some((if n.is_empty() || n == "+" { 0 } else { n.trim_start_matches('+').parse().ok()? }, weekday(w)?))
-                    })
-                    .collect()
-            }
-            "BYMONTHDAY" => r.bymonthday = val.split(',').filter_map(|x| x.trim().parse().ok()).collect(),
-            "BYSETPOS" => r.bysetpos = val.split(',').filter_map(|x| x.trim().parse().ok()).collect(),
+            "BYDAY" => r.byday = values(&val, day_of_week, |(n, w)| (*n as i64) * 7 + w.num_days_from_monday() as i64)?,
+            "BYMONTHDAY" => r.bymonthday = values(&val, number(31), |n| *n as i64)?,
+            "BYSETPOS" => r.bysetpos = values(&val, number(366), |n| *n as i64)?,
             "WKST" => r.wkst = weekday(&val).unwrap_or(Weekday::Mon),
-            "BYMONTH" => r.bymonth = val.split(',').filter_map(|x| x.trim().parse().ok()).collect(),
+            "BYMONTH" => r.bymonth = values(&val, |x| x.parse::<u32>().ok().filter(|n| (1..=12).contains(n)), |n| *n as i64)?,
             _ => {}
         }
     }
     r.freq = freq?;
     Some(r)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// values of rules looked at so far
+    static STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn days_in_month(d: NaiveDate) -> u32 {
@@ -370,10 +392,14 @@ impl Rule {
         d - Duration::days(d.weekday().days_since(self.wkst) as i64)
     }
 
-    /// Does the rule fall on day `d` (s: the first day)?
-    fn hits(&self, d: NaiveDate, s: NaiveDate) -> bool {
-        if !self.day_hits(d, s) || self.bysetpos.is_empty() {
+    /// Does the rule fall on day `d` (s: the first day)? `period`: what
+    /// BYSETPOS chose in the last one looked at
+    fn hits(&self, d: NaiveDate, s: NaiveDate, period: &mut Option<Period>) -> bool {
+        if self.bysetpos.is_empty() {
             return self.day_hits(d, s);
+        }
+        if let Some(p) = period.as_ref().filter(|p| (p.first..=p.last).contains(&d)) {
+            return p.chosen.contains(&d);
         }
         let date = |y, m, day| NaiveDate::from_ymd_opt(y, m, day).unwrap_or(d);
         let (first, last) = match self.freq {
@@ -382,13 +408,16 @@ impl Rule {
             Freq::Monthly => (date(d.year(), d.month(), 1), date(d.year(), d.month(), days_in_month(d))),
             Freq::Yearly => (date(d.year(), 1, 1), date(d.year(), 12, 31)),
         };
-        let count = |a: NaiveDate, b: NaiveDate| a.iter_days().take_while(|x| *x <= b).filter(|x| self.day_hits(*x, s)).count() as i32;
-        let (from_start, from_end) = (count(first, d), -count(d, last));
-        self.bysetpos.iter().any(|&p| p == from_start || p == from_end)
+        let all: Vec<NaiveDate> = first.iter_days().take_while(|x| *x <= last).filter(|x| self.day_hits(*x, s)).collect();
+        let at = |p: i32| if p > 0 { Some(p as usize - 1) } else { all.len().checked_sub(p.unsigned_abs() as usize) };
+        let chosen: HashSet<NaiveDate> = self.bysetpos.iter().filter_map(|&p| all.get(at(p)?).copied()).collect();
+        period.insert(Period { first, last, chosen }).chosen.contains(&d)
     }
 
     /// `hits`, before BYSETPOS picks some of the days
     fn day_hits(&self, d: NaiveDate, s: NaiveDate) -> bool {
+        #[cfg(test)]
+        STEPS.with(|n| n.set(n.get() + 1 + self.byday.len() + self.bymonthday.len() + self.bymonth.len()));
         if !self.bymonth.is_empty() && !self.bymonth.contains(&d.month()) {
             return false;
         }
@@ -426,6 +455,8 @@ struct Raw {
     has_rrule: bool,
     /// days added to the series, or to a single event
     rdates: Vec<When>,
+    /// ...also when they could not be read
+    has_rdate: bool,
     exdates: Vec<When>,
     recurrence_id: Option<When>,
     cancelled: bool,
@@ -484,7 +515,10 @@ fn read(text: &str) -> (String, Vec<Raw>) {
                 e.has_rrule = true;
                 e.rrule = rule(&p.value, &p);
             }
-            "RDATE" => e.rdates.extend(p.value.split(',').filter_map(|v| when(v.split('/').next()?, &p))),
+            "RDATE" => {
+                e.has_rdate = true;
+                e.rdates.extend(p.value.split(',').filter_map(|v| when(v.split('/').next()?, &p)));
+            }
             "EXDATE" => e.exdates.extend(p.value.split(',').filter_map(|v| when(v, &p))),
             "RECURRENCE-ID" => e.recurrence_id = when(&p.value, &p),
             "STATUS" => e.cancelled = p.value.trim().eq_ignore_ascii_case("CANCELLED"),
@@ -513,9 +547,10 @@ fn repeats(r: &Raw, rule: &Rule, start: When, from: NaiveDate, to: NaiveDate, co
     // a day either side: the zone can move an occurrence to the next day
     let last = to + Duration::days(1);
     let mut steps = 0;
+    let mut period = None;
     while d <= last && steps < 366 * 80 {
         steps += 1;
-        if d == s || rule.hits(d, s) {
+        if d == s || rule.hits(d, s, &mut period) {
             let w = start.on(d);
             if let Some(u) = rule.until {
                 let past = if u.is_date() || start.is_date() { w.local(conv).date() > u.local(conv).date() } else { w.local(conv) > u.local(conv) };
@@ -576,7 +611,7 @@ pub(crate) fn parse_with(text: &str, from: NaiveDate, to: NaiveDate, conv: ToLoc
             (_, Some(m)) => Some(Duration::minutes(m)),
             _ => None,
         };
-        let repeats = r.has_rrule || !r.rdates.is_empty() || r.recurrence_id.is_some();
+        let repeats = r.has_rrule || r.has_rdate || r.recurrence_id.is_some();
         for w in starts {
             if w.is_date() {
                 for k in 0..span {
@@ -1599,6 +1634,48 @@ mod tests {
     /// The days an all-day event with these lines shows on
     fn days(lines: &str) -> Vec<String> {
         when_of(&cal(&format!("BEGIN:VEVENT\r\nUID:r\r\n{lines}\r\nSUMMARY:R\r\nEND:VEVENT")))
+    }
+
+    #[test]
+    fn a_rule_made_to_take_long() {
+        let steps = |rule: &str| {
+            STEPS.with(|n| n.set(0));
+            let v = days(&format!("DTSTART;VALUE=DATE:19700101\r\nRRULE:{rule}"));
+            (STEPS.with(|n| n.get()), v)
+        };
+        let list = |r: std::ops::RangeInclusive<i32>| r.map(|n| n.to_string()).collect::<Vec<_>>().join(",");
+        // 58 years of days, a few looks at each, at most all the good values
+        let most = 58 * 366 * 3 * (1 + 7 + 62 + 12);
+        let (n, v) = steps(&format!("FREQ=YEARLY;BYMONTH={};BYMONTHDAY={};BYSETPOS=1,-1", list(1..=12), list(1..=31)));
+        assert!(n < most, "{n}");
+        assert!(v.contains(&"2026-12-31".to_string()) && v.contains(&"2027-01-01".to_string()) && !v.contains(&"2027-01-02".to_string()), "{v:?}");
+        // very long lists
+        let long = vec!["1,15,99,-32,0"; 20_000].join(",");
+        let (n, v) = steps(&format!("FREQ=MONTHLY;BYMONTHDAY={long};BYSETPOS={long}"));
+        assert!(n < most, "{n}");
+        assert!(v.contains(&"2026-12-01".to_string()) && !v.contains(&"2026-12-15".to_string()));
+        let (n, _) = steps(&format!("FREQ=YEARLY;BYMONTH={};BYDAY={}", vec!["1,2,13,0"; 20_000].join(","), vec!["MO,TU,99MO,-77TU"; 20_000].join(",")));
+        assert!(n < most, "{n}");
+    }
+
+    #[test]
+    fn values_that_make_no_sense() {
+        // the good ones of a list stay
+        assert_eq!(days("DTSTART;VALUE=DATE:20261201\r\nRRULE:FREQ=MONTHLY;BYMONTHDAY=1,32,-40;COUNT=2"), ["2026-12-01", "2027-01-01"]);
+        // with none left it is not known when it repeats: only the first day
+        for r in ["FREQ=DAILY;BYMONTH=13", "FREQ=MONTHLY;BYMONTHDAY=0", "FREQ=MONTHLY;BYDAY=MO;BYSETPOS=400", "FREQ=WEEKLY;BYDAY=\u{e9}1", "FREQ=WEEKLY;BYDAY=\u{20ac}", "FREQ=WEEKLY;BYDAY=99MO"] {
+            assert_eq!(days(&format!("DTSTART;VALUE=DATE:20261201\r\nRRULE:{r}")), ["2026-12-01"], "{r}");
+        }
+        // nothing given is not a limit
+        assert_eq!(days("DTSTART;VALUE=DATE:20261201\r\nRRULE:FREQ=DAILY;BYDAY=;COUNT=2"), ["2026-12-01", "2026-12-02"]);
+    }
+
+    #[test]
+    fn added_days_that_cannot_be_read() {
+        for l in ["RDATE:", "RDATE:soon", "RDATE;VALUE=PERIOD:x/PT1H"] {
+            let e = cal(&format!("BEGIN:VEVENT\r\nUID:r\r\nDTSTART;VALUE=DATE:20261201\r\n{l}\r\nSUMMARY:R\r\nEND:VEVENT")).events;
+            assert!(e.len() == 1 && e[0].repeats, "{l}");
+        }
     }
 
     #[test]

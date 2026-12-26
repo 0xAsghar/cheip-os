@@ -4046,7 +4046,7 @@ msgstr "Il server è pieno"
 msgid "No network"
 msgstr "Nessuna rete"
 
-#: shell/src/calsync.rs:56 shell/src/calsync.rs:567
+#: shell/src/calsync.rs:56 shell/src/calsync.rs:570
 msgid "The server did not answer"
 msgstr "Il server non ha risposto"
 
@@ -4066,7 +4066,7 @@ msgstr "Non è stato possibile spostare “%1” in %2. È tornato in %3."
 msgid "The server does not take “%1” yet. It is kept on this phone and tried again."
 msgstr "Il server non accetta ancora “%1”. Resta su questo telefono e si riproverà."
 
-#: shell/src/calsync.rs:382 shell/src/ctl_caldav.rs:594
+#: shell/src/calsync.rs:382 shell/src/ctl_caldav.rs:595
 msgid "“%1” was deleted on the server."
 msgstr "“%1” è stato eliminato sul server."
 
@@ -4074,15 +4074,19 @@ msgstr "“%1” è stato eliminato sul server."
 msgid "The server does not delete “%1” yet. It is tried again."
 msgstr "Il server non elimina ancora “%1”. Si riproverà."
 
-#: shell/src/calsync.rs:614
+#: shell/src/calsync.rs:609
 msgid "The calendar could not be saved on the phone"
 msgstr "Non è stato possibile salvare il calendario sul telefono"
 
-#: shell/src/calsync.rs:979
-msgid "“%1” could not be deleted: its calendar is no longer on the server."
-msgstr "Non è stato possibile eliminare “%1”: il suo calendario non è più sul server."
+#: shell/src/calsync.rs:836
+msgid "The server lists no calendars for this account"
+msgstr "Il server non elenca nessun calendario per questo account"
 
-#: shell/src/calsync.rs:982
+#: shell/src/calsync.rs:993
+msgid "“%1” could not be removed from %2: that calendar is no longer on the server."
+msgstr "“%1” non è stato rimosso da %2: quel calendario non è più sul server."
+
+#: shell/src/calsync.rs:1009
 msgid "The calendar of “%1” is no longer on the server. The event is kept on this phone."
 msgstr "Il calendario di “%1” non è più sul server. L'evento resta su questo telefono."
 
@@ -4482,23 +4486,23 @@ msgstr "Scegli un file .ics"
 msgid "Enter the password again: Settings > Accounts > Change password"
 msgstr "Scrivi di nuovo la password: Impostazioni > Account > Cambia password"
 
-#: shell/src/ctl_caldav.rs:567
+#: shell/src/ctl_caldav.rs:568
 msgid "This event is no longer there"
 msgstr "Questo evento non esiste più"
 
-#: shell/src/ctl_caldav.rs:590
+#: shell/src/ctl_caldav.rs:591
 msgid "“%1” can no longer be changed on this phone."
 msgstr "“%1” non si può più modificare su questo telefono."
 
-#: shell/src/ctl_caldav.rs:592
+#: shell/src/ctl_caldav.rs:593
 msgid "“%1” was changed on the server. The server copy is kept."
 msgstr "“%1” è stato modificato sul server. Resta la versione del server."
 
-#: shell/src/ctl_caldav.rs:606
+#: shell/src/ctl_caldav.rs:607
 msgid "This event could not be changed. Update your calendars and try again"
 msgstr "Non è stato possibile modificare l'evento. Aggiorna i calendari e riprova"
 
-#: shell/src/ctl_caldav.rs:680
+#: shell/src/ctl_caldav.rs:681
 msgid "Event deleted"
 msgstr "Evento eliminato"
 

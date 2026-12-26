@@ -151,9 +151,13 @@ pub fn discover(http: &dyn Http, server: &str) -> Result<Found, DavError> {
     Err(why)
 }
 
-/// The calendars under `home` that hold events
+/// The calendars under `home` that hold events. All of them, or an error:
+/// one that is not in the list is taken for gone
 pub fn list(http: &dyn Http, home: &str) -> Result<Vec<RemoteCal>, DavError> {
     let (at, m) = ask(http, "PROPFIND", home, "1", CALENDARS)?;
+    if m.entries.iter().any(|e| e.failed && !e.is_calendar) {
+        return Err(DavError::Net("a part of the list is missing".into()));
+    }
     let cals = m.entries.into_iter().filter(|e| e.is_calendar && e.has_vevent);
     Ok(cals
         .map(|e| RemoteCal { href: join(&at, &e.href), name: e.name, color: e.color, ctag: e.ctag, sync_token: e.sync_token, writable: e.writable })
@@ -320,9 +324,15 @@ impl<'a> Sync<'a> {
         }
         out.complete = self.fetch(&want, &mut out)?;
         // Nextcloud also says "deleted" of one that was put back under the
-        // same address since: asked for once more by name. With no answer,
-        // what the report said is true
-        self.fetch(&gone, &mut out)?;
+        // same address since: asked for once more by name. When it says
+        // nothing of one, or does not take the question, what the report
+        // said is true
+        match self.fetch(&gone, &mut out) {
+            // not now
+            Err(e @ DavError::Status(408 | 423 | 425 | 429)) => return Err(e),
+            Ok(_) | Err(DavError::NotFound | DavError::Status(400..=499)) => {}
+            Err(e) => return Err(e),
+        }
         let there: HashSet<&String> = out.fetched.iter().map(|x| &x.0).chain(out.index.iter().map(|x| &x.0)).collect();
         out.removed = gone.into_values().map(|x| x.0).filter(|h| !there.contains(h)).chain(std::mem::take(&mut out.removed)).collect();
         out.removed.sort();
@@ -924,6 +934,45 @@ mod tests {
         let o = sync(&f, &input("", "t1", &k)).unwrap();
         assert_eq!((o.fetched.len(), o.removed.len(), o.complete), (0, 2, true));
         assert_eq!(f.kinds(), ["delta", "multiget"].repeat(2));
+    }
+
+    #[test]
+    fn no_second_look_at_what_is_gone() {
+        // it does not answer for missing ones: what the report said is true
+        let k = [known("u.ics", "1", true)];
+        for (status, ok) in [(400, true), (403, true), (404, true), (410, true), (401, false), (408, false), (429, false), (500, false), (503, false), (507, false)] {
+            let f = Fake::new(|c| match kind(c) {
+                "delta" => Ok((207, fixture("nextcloud-sync-delta-back.xml"))),
+                _ => Ok((status, String::new())),
+            });
+            let o = sync(&f, &input("", "t1", &k));
+            assert_eq!(o.is_ok(), ok, "{status}");
+            if let Ok(o) = o {
+                assert_eq!((o.fetched.len(), o.removed.len(), o.complete), (0, 2, true), "{status}");
+            }
+        }
+        let f = Fake::new(|c| if kind(c) == "delta" { Ok((207, fixture("nextcloud-sync-delta-back.xml"))) } else { Err("Network Error".into()) });
+        assert!(sync(&f, &input("", "t1", &k)).is_err());
+    }
+
+    #[test]
+    fn a_list_with_a_hole_in_it() {
+        let cal = |n: &str| format!("<d:response><d:href>{DIR}{n}/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/><c:calendar/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>");
+        let half = |status: &str| format!("<d:response><d:href>{DIR}b/</d:href><d:propstat><d:prop><d:displayname>b</d:displayname></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat><d:propstat><d:prop><d:resourcetype/></d:prop><d:status>HTTP/1.1 {status}</d:status></d:propstat></d:response>");
+        for (more, whole) in [
+            (String::new(), true),
+            (bare(&format!("{DIR}b/"), 404), true),
+            (bare(&format!("{DIR}b/"), 403), true),
+            (half("404 Not Found"), true),
+            (bare(DIR, 507), false),
+            (bare(&format!("{DIR}b/"), 500), false),
+            (bare(&format!("{DIR}b/"), 503), false),
+            (half("500 Internal Server Error"), false),
+        ] {
+            let f = Fake::new(|_| multi(&(cal("a") + &more)));
+            let l = list(&f, CAL);
+            assert_eq!(l.as_ref().map(|l| l.len()).ok(), whole.then_some(1), "{more}");
+        }
     }
 
     #[test]

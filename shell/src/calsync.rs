@@ -507,12 +507,15 @@ struct Run<'a, D: Desk> {
     more: BTreeSet<String>,
     /// a change was for a calendar that is not there: list them again
     lost: bool,
+    /// calendars found missing in this very sync: a second list in it is
+    /// not a second look
+    held: Vec<String>,
 }
 
-/// One account, once: the queue, the list of calendars, each calendar.
+/// One account, once: the list of calendars, the queue, each calendar.
 /// `zone`: the phone's IANA zone. `at`: when it began (Unix seconds)
 pub fn run_account<D: Desk>(http: &dyn Http, desk: &D, account: &str, zone: &str, today: NaiveDate, at: i64) -> Outcome {
-    let mut r = Run { http, desk, account, zone, today, toasts: Vec::new(), touched: BTreeSet::new(), partial: false, first: None, broken: false, more: BTreeSet::new(), lost: false };
+    let mut r = Run { http, desk, account, zone, today, toasts: Vec::new(), touched: BTreeSet::new(), partial: false, first: None, broken: false, more: BTreeSet::new(), lost: false, held: Vec::new() };
     let end = r.all();
     // what the server's copy won is true on the screen as well
     for cal in std::mem::take(&mut r.touched) {
@@ -580,27 +583,19 @@ impl<D: Desk> Run<'_, D> {
     }
 
     fn all(&mut self) -> Result<(), End> {
-        // with something to send, first where to: Nextcloud takes changes
-        // for a calendar in its trash too, and they would be gone with it
-        let id = self.account.to_string();
-        let waits = self.with(move |s| s.data.pending.iter().any(|p| s.data.account_cals.iter().any(|c| c.id == p.cal && c.account == id)))?;
-        if waits {
+        // first where to: Nextcloud takes changes for a calendar in its
+        // trash too, and they would be gone with it. Without a list to go
+        // by, nothing is sent
+        self.check()?;
+        if self.list_calendars()? {
+            self.send_queue()?;
+        }
+        if self.lost {
             self.check()?;
             self.list_calendars()?;
         }
-        self.send_queue()?;
-        self.check()?;
-        let told = self.toasts.len();
-        if !waits || self.lost {
-            self.list_calendars()?;
-        }
-        // events that came back from a calendar that is gone: what waits
-        // for them goes up now
-        if self.toasts.len() > told {
-            self.send_queue()?;
-        }
         let id = self.account.to_string();
-        let cals: Vec<(String, bool)> = self.with(move |s| s.data.account_cals.iter().filter(|c| c.account == id).map(|c| (c.id.clone(), c.shown)).collect())?;
+        let cals: Vec<(String, bool)> = self.with(move |s| s.data.account_cals.iter().filter(|c| c.account == id && !c.missing).map(|c| (c.id.clone(), c.shown)).collect())?;
         for (cal, shown) in cals {
             if !shown && !self.touched.contains(&cal) {
                 continue;
@@ -632,7 +627,7 @@ impl<D: Desk> Run<'_, D> {
         loop {
             let (id, not) = (self.account.to_string(), had.clone());
             let next = self.with(move |s| {
-                let cals: HashSet<&str> = s.data.account_cals.iter().filter(|c| c.account == id).map(|c| c.id.as_str()).collect();
+                let cals: HashSet<&str> = s.data.account_cals.iter().filter(|c| c.account == id && !c.missing).map(|c| c.id.as_str()).collect();
                 // half a move waits for the other half
                 let free = s.data.pending.iter().filter(|p| p.moved.is_none() && !not.contains(&p.seq) && cals.contains(p.cal.as_str()));
                 free.min_by_key(|p| p.seq).map(|p| (p.seq, p.cal.clone()))
@@ -666,11 +661,17 @@ impl<D: Desk> Run<'_, D> {
                 if !self.mark(&item)? {
                     return Ok(());
                 }
-                let up = self.put_or_delete(&url, &item);
+                let mut up = self.put_or_delete(&url, &item);
                 // "no such calendar" can be a 409 as well (RFC 4918, 9.7.1)
-                if up == Upload::Refused(409) && caldav::read(self.http, &url, &item.href) == Err(DavError::NotFound) {
-                    self.lost = true;
-                    return Ok(());
+                if up == Upload::Refused(409) {
+                    match caldav::read(self.http, &url, &item.href) {
+                        Ok(_) => {}
+                        Err(DavError::NotFound) => {
+                            self.lost = true;
+                            return Ok(());
+                        }
+                        Err(e) => up = Upload::Retry(e),
+                    }
                 }
                 let it = item.clone();
                 let next = self.with(move |s| {
@@ -753,8 +754,12 @@ impl<D: Desk> Run<'_, D> {
     fn put_or_delete(&self, url: &str, item: &Pending) -> Upload {
         let mut up = upload(self.http, url, item);
         // Nextcloud says "not found" too when the user may not delete it
-        if up == Upload::Gone && is_delete(item) && matches!(caldav::read(self.http, url, &item.href), Ok(Some(_))) {
-            up = Upload::Refused(404);
+        if up == Upload::Gone && is_delete(item) {
+            match caldav::read(self.http, url, &item.href) {
+                Ok(Some(_)) => up = Upload::Refused(404),
+                Ok(None) | Err(DavError::NotFound) => {}
+                Err(e) => up = Upload::Retry(e),
+            }
         }
         let Upload::Done { etag } = &up else {
             if up == Upload::Gone && is_delete(item) {
@@ -803,9 +808,9 @@ impl<D: Desk> Run<'_, D> {
 
     // -- down --
 
-    /// The account's calendars as the server has them now. When it does not
-    /// say, the known ones will do
-    fn list_calendars(&mut self) -> Result<(), End> {
+    /// The account's calendars as the server has them now. False when it
+    /// does not say: the known ones will do to read, but not to send
+    fn list_calendars(&mut self) -> Result<bool, End> {
         let id = self.account.to_string();
         let found = self.with(move |s| {
             let a: Account = s.data.accounts.iter().find(|a| a.id == id)?.clone();
@@ -822,25 +827,34 @@ impl<D: Desk> Run<'_, D> {
             // without any calendar this is what the user has to know
             Err(e) if !any => {
                 self.first.get_or_insert(error_text(&e));
-                return Ok(());
+                return Ok(false);
             }
-            Err(e) => return self.trouble(e),
+            Err(e) => return self.trouble(e).map(|_| false),
         };
-        let id = self.account.to_string();
-        let (stale, told) = self.with(move |s| {
+        // a bad answer, or the last calendar was deleted: no telling which
+        if list.is_empty() && any {
+            self.first.get_or_insert(tr("The server lists no calendars for this account"));
+            return Ok(false);
+        }
+        let (id, held) = (self.account.to_string(), self.held.clone());
+        let (stale, told, held) = self.with(move |s| {
             if let (Some((principal, home)), Some(a)) = (places, s.data.accounts.iter_mut().find(|a| a.id == id)) {
                 (a.principal, a.home) = (principal, home);
             }
-            let told = keep_waiting(s, &id, &list);
+            let told = keep_waiting(s, &id, &list, &held);
             let stale = s.set_account_cals(&id, &list);
             s.save();
-            (stale, told)
+            let held: Vec<String> = s.data.account_cals.iter().filter(|c| c.account == id && c.missing).map(|c| c.id.clone()).collect();
+            (stale, told, held)
         })?;
+        // not a good sync: something still waits
+        self.partial |= !held.is_empty();
+        self.held = held;
         self.tell(told);
         if !stale.is_empty() {
             self.desk.forget(&stale);
         }
-        Ok(())
+        Ok(true)
     }
 
     fn window(&self) -> (NaiveDate, NaiveDate) {
@@ -960,27 +974,40 @@ fn undo_lost_moves(s: &mut Store) -> Vec<Next> {
     back
 }
 
-/// What waits for calendars the server no longer lists: the events stay,
-/// as the phone's own, or go back to where they were moved from
-fn keep_waiting(s: &mut Store, account: &str, list: &[RemoteCal]) -> Vec<Next> {
+/// What waits for calendars the server no longer lists. The first time it
+/// is held (`AccountCal::missing`): one list can be wrong. The second time
+/// the events stay, as the phone's own, or go back to where they were moved
+/// from. `held`: found missing in this same sync, not to be counted twice
+fn keep_waiting(s: &mut Store, account: &str, list: &[RemoteCal], held: &[String]) -> Vec<Next> {
     if list.is_empty() {
         return Vec::new();
     }
-    let gone: Vec<String> = s.data.account_cals.iter().filter(|c| c.account == account && !list.iter().any(|r| r.href == c.href)).map(|c| c.id.clone()).collect();
-    // moved out of one: the copy is all there is now
-    s.data.pending.retain(|p| p.moved.is_none() || !gone.contains(&p.cal));
-    let items: Vec<Pending> = s.data.pending.iter().filter(|p| gone.contains(&p.cal)).cloned().collect();
+    let mut gone: Vec<String> = Vec::new();
+    for c in s.data.account_cals.iter_mut().filter(|c| c.account == account && !list.iter().any(|r| r.href == c.href)) {
+        let first = !c.missing || held.contains(&c.id);
+        c.missing = first && s.data.pending.iter().any(|p| p.cal == c.id);
+        if !c.missing {
+            gone.push(c.id.clone());
+        }
+    }
+    let left = |s: &Store, p: &Pending| say(trf("“%1” could not be removed from %2: that calendar is no longer on the server.", &[&p.title, &cal_name(s, &p.cal)]));
     let mut out = Vec::new();
+    // moved out of one: the copy is all there is now
+    let (olds, rest): (Vec<Pending>, _) = std::mem::take(&mut s.data.pending).into_iter().partition(|p| p.moved.is_some() && gone.contains(&p.cal));
+    s.data.pending = rest;
+    // a copy that is given up as well has words of its own
+    out.extend(olds.iter().filter(|p| p.moved.as_ref().is_some_and(|m| !gone.contains(&m.cal))).map(|p| left(s, p)));
+    let items: Vec<Pending> = s.data.pending.iter().filter(|p| gone.contains(&p.cal)).cloned().collect();
     for p in &items {
         if p.is_new {
             out.push(refused(s, p));
         } else if s.pending_done(p.seq) {
-            out.push(say(if is_delete(p) {
-                trf("“%1” could not be deleted: its calendar is no longer on the server.", &[&p.title])
+            out.push(if is_delete(p) {
+                left(s, p)
             } else {
                 to_phone(s, p);
-                trf("The calendar of “%1” is no longer on the server. The event is kept on this phone.", &[&p.title])
-            }));
+                say(trf("The calendar of “%1” is no longer on the server. The event is kept on this phone.", &[&p.title]))
+            });
         }
     }
     out
@@ -1317,6 +1344,8 @@ mod tests {
         None,
     }
 
+    const HOME_PATH: &str = "/cal/";
+
     #[derive(Default)]
     struct Server<'a> {
         items: RefCell<BTreeMap<String, (String, String)>>,
@@ -1331,6 +1360,8 @@ mod tests {
         mute: Cell<bool>,
         /// the calendars listed; empty: just "work"
         cals: RefCell<Vec<&'static str>>,
+        /// what the next lists have, before `cals` again; empty: nothing
+        lists: RefCell<VecDeque<Vec<&'static str>>>,
         /// runs while a request is on its way
         during: RefCell<Option<(&'static str, Box<dyn Fn() + 'a>)>>,
         look: RefCell<Option<Box<dyn Fn(&Call) + 'a>>>,
@@ -1396,7 +1427,8 @@ mod tests {
                 }
                 "list" => {
                     let names = self.cals.borrow().clone();
-                    let names = if c.path == "/cal2/" { vec!["shared"] } else if names.is_empty() { vec!["work"] } else { names };
+                    let once = if c.path == HOME_PATH { self.lists.borrow_mut().pop_front() } else { None };
+                    let names = if let Some(once) = once { once } else if c.path == "/cal2/" { vec!["shared"] } else if names.is_empty() { vec!["work"] } else { names };
                     ok(names.iter().map(|n| prop(&format!("{}{n}/", c.path), format!("<d:resourcetype><d:collection/><c:calendar/></d:resourcetype><d:displayname>{n}</d:displayname>"))).collect())
                 }
                 "state" => ok(prop(&c.path, format!("<d:sync-token>{n}</d:sync-token>"))),
@@ -2139,6 +2171,7 @@ mod tests {
         let p = std::rc::Rc::new(p);
         let q = p.clone();
         *h.during.borrow_mut() = Some(("list", Box::new(move || q.add("New"))));
+        assert!(p.sync(&h).toasts.is_empty());
         assert_eq!(p.sync(&h).toasts, ["“New” could not be saved to work. It is kept on this phone."]);
         assert_eq!(p.titles(), ["H", "New"]);
         assert!(!p.files.borrow().contains_key(CAL));
@@ -2636,8 +2669,8 @@ mod tests {
     fn moved_to_a_calendar_that_goes_away() {
         let (p, h) = two_calendars();
         move_to(&p, "A", HOME_CAL);
-        h.fail("put", Fault::Status(500));
         *h.cals.borrow_mut() = vec!["work"];
+        assert!(p.sync(&h).toasts.is_empty());
         assert_eq!(p.sync(&h).toasts, ["“A” could not be moved to home. It is back in work."]);
         settled(&p, &h, &["A"]);
         // the account is removed on the phone
@@ -2753,6 +2786,7 @@ mod tests {
                     }
                     if gone {
                         *h.cals.borrow_mut() = vec!["work"];
+                        assert!(p.sync(&h).toasts.is_empty());
                     } else {
                         h.fail("put", Fault::Status(403));
                     }
@@ -3106,13 +3140,205 @@ mod tests {
         p.sync(&h);
         p.rename("A", "A2");
         p.delete("B");
-        for k in ["put", "delete"] {
-            h.fail(k, Fault::Status(500));
-        }
         *h.cals.borrow_mut() = vec!["home"];
-        assert_eq!(p.sync(&h).toasts, ["The calendar of “A2” is no longer on the server. The event is kept on this phone.", "“B” could not be deleted: its calendar is no longer on the server."]);
+        assert!(p.sync(&h).toasts.is_empty());
+        assert_eq!(p.sync(&h).toasts, ["The calendar of “A2” is no longer on the server. The event is kept on this phone.", "“B” could not be removed from work: that calendar is no longer on the server."]);
         assert_eq!((p.titles(), p.event("A2").cal.as_str()), (vec!["A2".to_string()], ""));
         assert!(p.queue().is_empty());
+    }
+
+    // ---- calendars missing from a list ----
+
+    /// The shell starts again: the store as it is on the card
+    fn restart(p: &Phone) {
+        let text = serde_json::to_string(&p.store.borrow().data).unwrap();
+        *p.store.borrow_mut() = Store::memory(serde_json::from_str(&text).unwrap());
+    }
+
+    /// "A" and "B" in work, with an edit, a delete and a new event waiting
+    fn three_waiting<'a>() -> (Phone, Server<'a>) {
+        let (p, h) = synced();
+        h.set("b", &text("b", "B", OLD));
+        p.sync(&h);
+        p.rename("A", "A2");
+        p.delete("B");
+        p.add("New");
+        (p, h)
+    }
+    fn sent(h: &Server) -> usize {
+        h.count("put") + h.count("delete")
+    }
+
+    #[test]
+    fn a_delete_not_found_and_then_no_look() {
+        for moved in [false, true] {
+            for f in [Fault::Lost, Fault::Down, Fault::Status(500), Fault::Status(403), Fault::TooBig] {
+                let (p, h) = if moved { two_calendars() } else { synced() };
+                if moved {
+                    move_to(&p, "A", HOME_CAL);
+                } else {
+                    p.delete("A");
+                }
+                h.fail("delete", Fault::Status(404));
+                h.fail("get", f);
+                let o = p.sync(&h);
+                assert!(o.error.is_some() && o.toasts.is_empty(), "{:?}", o.toasts);
+                assert_eq!(p.queue().iter().map(|q| q.op.as_str()).collect::<Vec<_>>(), [DELETE], "it is still to be done");
+                h.faults.borrow_mut().clear();
+                assert!(p.sync(&h).error.is_none());
+                settled(&p, &h, if moved { &["A"] } else { &[] });
+            }
+        }
+    }
+
+    #[test]
+    fn no_calendar_at_all_in_the_list() {
+        let (p, h) = three_waiting();
+        for _ in 0..3 {
+            h.lists.borrow_mut().push_back(vec![]);
+            let o = p.sync(&h);
+            assert_eq!((o.error.as_deref(), o.toasts.len()), (Some("The server lists no calendars for this account"), 0));
+            assert_eq!(p.account().error, "The server lists no calendars for this account");
+            assert_eq!((sent(&h), p.queue().len(), p.titles()), (0, 3, vec!["A2".to_string(), "New".to_string()]));
+            restart(&p);
+        }
+        let o = p.sync(&h);
+        assert_eq!((o.error, o.toasts.len()), (None, 0));
+        settled(&p, &h, &["A2", "New"]);
+    }
+
+    #[test]
+    fn missing_from_one_list() {
+        let (p, h) = three_waiting();
+        for _ in 0..2 {
+            h.lists.borrow_mut().push_back(vec!["home"]);
+            let o = p.sync(&h);
+            assert_eq!((o.error, o.toasts.len()), (None, 0));
+            assert_eq!((sent(&h), p.queue().len(), p.titles()), (0, 3, vec!["A2".to_string(), "New".to_string()]));
+            restart(&p);
+            // a list that fails, or has nothing in it, says neither
+            h.fail("list", Fault::Status(500));
+            assert!(p.sync(&h).toasts.is_empty());
+            h.lists.borrow_mut().push_back(vec![]);
+            assert!(p.sync(&h).toasts.is_empty());
+            assert_eq!((sent(&h), p.queue().len()), (0, 3));
+            // it is back, but the server is busy: the next one missing is
+            // a first one again
+            h.fail("put", Fault::Status(503));
+            assert!(p.sync(&h).toasts.is_empty());
+            assert_eq!(p.queue().len(), 3);
+        }
+        assert!(p.sync(&h).toasts.is_empty());
+        settled(&p, &h, &["A2", "New"]);
+    }
+
+    #[test]
+    fn missing_from_two_lists() {
+        let (p, h) = three_waiting();
+        *h.cals.borrow_mut() = vec!["home"];
+        assert!(p.sync(&h).toasts.is_empty());
+        restart(&p);
+        // changed again meanwhile: the last one counts
+        p.rename("A2", "A3");
+        assert_eq!(p.sync(&h).toasts.len(), 3);
+        assert_eq!((p.titles(), p.queue().len(), sent(&h)), (vec!["A3".to_string(), "New".to_string()], 0, 0));
+        assert!(["A3", "New"].iter().all(|t| p.event(t).cal.is_empty()));
+        assert!(!p.files.borrow().contains_key(CAL));
+        assert_eq!(p.store.borrow().data.account_cals.iter().map(|c| c.name.clone()).collect::<Vec<_>>(), ["home"]);
+    }
+
+    #[test]
+    fn two_lists_in_one_sync_count_once() {
+        // it goes just after the first list of the sync
+        let (p, h) = synced();
+        p.rename("A", "A2");
+        *h.cals.borrow_mut() = vec!["home"];
+        h.lists.borrow_mut().push_back(vec!["work", "home"]);
+        h.fail("put", Fault::Status(409));
+        h.fail("get", Fault::Status(404));
+        assert!(p.sync(&h).toasts.is_empty());
+        assert_eq!((h.count("list"), p.queue().len()), (2, 1));
+        assert_eq!(p.sync(&h).toasts, ["The calendar of “A2” is no longer on the server. The event is kept on this phone."]);
+        // missing already, and another one is found gone while sending
+        let (p, h) = two_calendars();
+        assert!(add_event(&mut p.store.borrow_mut(), HOME_CAL, "2026-12-29", "09:00", "Other", 30, ZONE, LATER));
+        p.rename("A", "A2");
+        h.lists.borrow_mut().extend([vec!["home"], vec!["third"]]);
+        h.fail("put", Fault::Status(409));
+        h.fail("get", Fault::Status(404));
+        assert!(p.sync(&h).toasts.is_empty());
+        assert_eq!((h.count("list"), p.queue().len()), (2, 2));
+        p.sync(&h);
+        assert_eq!(p.titles(), ["A2", "Other"]);
+        assert!(p.queue().is_empty() && p.event("A2").cal == CAL && p.event("Other").cal == HOME_CAL);
+    }
+
+    #[test]
+    fn moved_out_of_a_missing_calendar() {
+        const TOLD: &str = "“A” could not be removed from work: that calendar is no longer on the server.";
+        // the copy got there, or it still waits: the old one stays behind
+        for waits in [false, true] {
+            let (p, h) = two_calendars();
+            *h.cals.borrow_mut() = vec!["home"];
+            move_to(&p, "A", HOME_CAL);
+            if waits {
+                h.fail("put", Fault::Status(500));
+            }
+            assert!(p.sync(&h).toasts.is_empty());
+            assert_eq!(h.count("delete"), 0);
+            assert_eq!(p.sync(&h).toasts, [TOLD]);
+            assert_eq!((p.titles(), p.queue().len(), p.event("A").cal.as_str()), (vec!["A".to_string()], 0, HOME_CAL));
+            assert_eq!(there(&h), ["/cal/home", "/cal/work"]);
+        }
+        // moved while it was held already, and then it is back
+        let (p, h) = two_calendars();
+        p.rename("A", "A2");
+        h.lists.borrow_mut().push_back(vec!["home"]);
+        p.sync(&h);
+        move_to(&p, "A2", HOME_CAL);
+        assert!(p.sync(&h).toasts.is_empty());
+        settled(&p, &h, &["A2"]);
+        assert_eq!(there(&h), ["/cal/home"]);
+    }
+
+    #[test]
+    fn erased_or_removed_while_a_calendar_is_missing() {
+        let (p, h) = three_waiting();
+        h.lists.borrow_mut().push_back(vec!["home"]);
+        p.sync(&h);
+        p.store.borrow_mut().data.wipe_calendar(false);
+        p.add("Later");
+        h.lists.borrow_mut().push_back(vec!["home"]);
+        assert!(p.sync(&h).toasts.is_empty(), "the first time since");
+        assert_eq!((p.titles(), p.queue().len()), (vec!["Later".to_string()], 1));
+        let _ = p.store.borrow_mut().remove_account("a1");
+        assert!(p.titles().is_empty() && p.queue().is_empty() && p.store.borrow().data.account_cals.is_empty());
+    }
+
+    #[test]
+    fn nothing_is_sent_without_a_list() {
+        let (p, h) = three_waiting();
+        h.fail("list", Fault::Status(500));
+        let o = p.sync(&h);
+        assert_eq!((o.error.as_deref(), o.toasts.len()), (Some("The server did not answer"), 0));
+        assert_eq!((sent(&h), p.queue().len()), (0, 3));
+        assert_eq!(p.sync(&h).error, None);
+        settled(&p, &h, &["A2", "New"]);
+    }
+
+    #[test]
+    fn a_409_and_then_no_look() {
+        for f in [Fault::Lost, Fault::Status(500), Fault::Status(403)] {
+            let (p, h) = synced();
+            p.rename("A", "A2");
+            h.fail("put", Fault::Status(409));
+            h.fail("get", f);
+            let o = p.sync(&h);
+            assert!(o.error.is_some() && o.toasts.is_empty(), "{:?}", o.toasts);
+            assert_eq!((p.queue().len(), p.titles()), (1, vec!["A2".to_string()]));
+            assert_eq!(p.sync(&h).error, None);
+            settled(&p, &h, &["A2"]);
+        }
     }
 
     #[test]
@@ -3125,8 +3351,10 @@ mod tests {
         p.delete("B");
         p.add("New");
         *h.cals.borrow_mut() = vec!["home"];
+        assert!(p.sync(&h).toasts.is_empty());
+        assert_eq!((sent(&h), h.count("list")), (0, 1));
         let o = p.sync(&h);
-        assert_eq!(o.toasts, ["The calendar of “A2” is no longer on the server. The event is kept on this phone.", "“B” could not be deleted: its calendar is no longer on the server.", "“New” could not be saved to work. It is kept on this phone."]);
+        assert_eq!(o.toasts, ["The calendar of “A2” is no longer on the server. The event is kept on this phone.", "“B” could not be removed from work: that calendar is no longer on the server.", "“New” could not be saved to work. It is kept on this phone."]);
         assert_eq!((p.titles(), p.queue().len(), o.error), (vec!["A2".to_string(), "New".to_string()], 0, None));
         assert_eq!(h.count("put") + h.count("delete"), 0);
         assert_eq!(h.count("list"), 1);
@@ -3138,9 +3366,10 @@ mod tests {
         let (p, h) = synced();
         p.rename("A", "A2");
         *h.cals.borrow_mut() = vec!["home"];
-        h.fail("list", Fault::Status(500));
+        h.lists.borrow_mut().push_back(vec!["work", "home"]);
         h.fail("put", Fault::Status(409));
         h.fail("get", Fault::Status(404));
+        assert!(p.sync(&h).toasts.is_empty());
         assert_eq!(p.sync(&h).toasts, ["The calendar of “A2” is no longer on the server. The event is kept on this phone."]);
         assert_eq!((p.titles(), p.queue().len()), (vec!["A2".to_string()], 0));
         // the calendar is there: the server does not want the change
@@ -3248,7 +3477,8 @@ mod tests {
     }
 
     /// Both ways against a real server, in a calendar of its own that is
-    /// deleted at the end. For a test account that has a calendar already:
+    /// deleted at the end (on Nextcloud it goes to the trash, and stays
+    /// there until that is emptied). For a test account that has a calendar already:
     /// `CHEIP_DAV_URL=... CHEIP_DAV_USER=... CHEIP_DAV_PASS=... cargo test
     /// --no-default-features --features screens --lib live_round_trip --
     /// --ignored`. Without the three it does nothing. With `TZ=Europe/Rome`
@@ -3275,7 +3505,7 @@ mod tests {
         assert_eq!(caldav::discover(&bad, &site).unwrap_err(), DavError::Auth);
         let cal = format!("{}/cheip-test-{}/", found.home.trim_end_matches('/'), ics::new_uid().split('@').next().unwrap());
         assert_eq!(dev("MKCALENDAR", &cal, "").status, 201);
-        // whatever happens, nothing stays on the server
+        // whatever happens, it does not stay
         struct Clean<F: Fn()>(F);
         impl<F: Fn()> Drop for Clean<F> {
             fn drop(&mut self) {
@@ -3368,6 +3598,8 @@ mod tests {
         // the calendar goes while an event of it waits
         assert!(add_event(&mut p.store.borrow_mut(), &id, "2026-12-29", "09:00", "Kept", 30, &zone, LATER));
         assert!(dev("DELETE", &cal, "").status < 300);
+        assert_eq!(sync(), fine);
+        assert_eq!(p.queue().len(), 1, "one list can be wrong");
         let (toasts, error) = sync();
         assert!(toasts.len() == 1 && toasts[0].starts_with("“Kept” could not be saved to ") && error.is_none(), "{toasts:?} {error:?}");
         settled(&["Kept"]);
