@@ -1,6 +1,9 @@
 //! Note ed eventi salvati in JSON nella cartella dati dell'utente.
 
+use crate::caldav::RemoteCal;
+use crate::ics::IcsEvent;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 
@@ -46,8 +49,9 @@ pub struct Event {
     /// twice is added once)
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub uid: String,
-    /// The calendar link it comes from (`CalLink::id`): read only, and
-    /// replaced at every refresh. Empty: the phone's own
+    /// The calendar link (`CalLink::id`, read only) or the account's
+    /// calendar (`AccountCal::id`) it comes from, replaced at every
+    /// refresh. Empty: the phone's own
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub cal: String,
     /// All day: `time` is empty
@@ -58,6 +62,15 @@ pub struct Event {
     pub end: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub place: String,
+    /// Account calendars: the address of its resource on the server
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub href: String,
+    /// Account calendars: one of a series (read only on the phone)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub repeats: bool,
+    /// Account calendars: ends on another day (read only on the phone)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub multi_day: bool,
 }
 
 fn default_remind() -> i32 {
@@ -66,7 +79,7 @@ fn default_remind() -> i32 {
 
 impl Event {
     pub fn new(date: &str, time: &str, title: &str) -> Self {
-        Event { date: date.into(), time: time.into(), title: title.into(), id: 0, remind: 30, reminded: false, uid: String::new(), cal: String::new(), all_day: false, end: String::new(), place: String::new() }
+        Event { date: date.into(), time: time.into(), title: title.into(), id: 0, remind: 30, reminded: false, uid: String::new(), cal: String::new(), all_day: false, end: String::new(), place: String::new(), href: String::new(), repeats: false, multi_day: false }
     }
 }
 
@@ -86,6 +99,91 @@ pub struct CalLink {
     /// What went wrong the last time, empty when it worked
     #[serde(default)]
     pub error: String,
+}
+
+/// An account on a server. The password is in the vault only
+/// (`accounts::pass`)
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct Account {
+    /// "a1", "a2"...: never given twice
+    pub id: String,
+    /// "caldav"
+    pub kind: String,
+    pub label: String,
+    pub user: String,
+    /// The address typed by the user, or the provider's
+    pub server: String,
+    /// Found on the server
+    pub principal: String,
+    pub home: String,
+    /// What it is used for
+    pub cal: bool,
+    pub contacts: bool,
+    /// Last good sync (Unix seconds), 0 never
+    pub last_sync: i64,
+    /// What went wrong the last time, empty when it worked
+    pub error: String,
+}
+
+/// A calendar of an account
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct AccountCal {
+    /// "a1/c1"...: never given twice
+    pub id: String,
+    pub account: String,
+    /// Absolute URL
+    pub href: String,
+    pub name: String,
+    /// `#RRGGBB`, or empty
+    pub color: String,
+    /// Where the last sync got to (`caldav::SyncOut`), not what the server
+    /// says now. Good only together with the calendar's `calcache` file
+    pub ctag: String,
+    pub sync_token: String,
+    pub writable: bool,
+    #[serde(default = "yes")]
+    pub shown: bool,
+    /// The day (YYYY-MM-DD) of the last complete look at the whole window
+    pub last_daily: String,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl AccountCal {
+    /// The next sync asks for everything again. Needed whenever the
+    /// calendar's `calcache` file is gone
+    pub fn forget_sync(&mut self) {
+        self.ctag.clear();
+        self.sync_token.clear();
+        self.last_daily.clear();
+    }
+}
+
+/// A change made on the phone that the server does not have yet. One per
+/// resource at most (`Store::queue`)
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct Pending {
+    /// Given by `Store::queue`: a new one each time the item changes
+    pub seq: i64,
+    /// `AccountCal::id`
+    pub cal: String,
+    /// Absolute URL
+    pub href: String,
+    /// "put" or "delete"
+    pub op: String,
+    pub uid: String,
+    /// The version the change was made on
+    pub etag_seen: String,
+    pub body: String,
+    /// For the messages to the user
+    pub title: String,
+    /// Not on the server yet
+    pub is_new: bool,
 }
 
 /// An alarm from a file, as one of the Calendar's reminder choices
@@ -254,6 +352,21 @@ pub struct Data {
     /// Calendars added by their link
     #[serde(default)]
     pub cal_links: Vec<CalLink>,
+    /// Accounts on a server, their calendars and the changes to send
+    #[serde(default)]
+    pub accounts: Vec<Account>,
+    #[serde(default)]
+    pub account_cals: Vec<AccountCal>,
+    #[serde(default)]
+    pub pending: Vec<Pending>,
+    /// The last numbers given. Kept, so that none is given twice: an answer
+    /// still on its way must not land on a newer account, calendar or change
+    #[serde(default)]
+    pub last_account: i64,
+    #[serde(default)]
+    pub last_account_cal: i64,
+    #[serde(default)]
+    pub last_pending: i64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -565,7 +678,7 @@ impl Store {
         self.data.events.iter().map(|e| e.id).max().unwrap_or(0) + 1
     }
 
-    fn from_ics(e: &crate::ics::IcsEvent, id: i64, cal: &str, remind: i32) -> Event {
+    fn from_ics(e: &IcsEvent, id: i64, cal: &str, remind: i32) -> Event {
         Event {
             id,
             remind,
@@ -582,7 +695,7 @@ impl Store {
     /// there (same id and start, or same title and start) is not added
     /// again. `remind`: for events with no alarm of their own. How many
     /// were added
-    pub fn import_events(&mut self, list: &[crate::ics::IcsEvent], remind: i32) -> usize {
+    pub fn import_events(&mut self, list: &[IcsEvent], remind: i32) -> usize {
         let mut id = self.next_event_id();
         let mut added = 0;
         for e in list {
@@ -602,7 +715,7 @@ impl Store {
 
     /// A calendar link's events, in place of what it had (no reminders:
     /// holidays and team calendars should not ring)
-    pub fn set_link_events(&mut self, link: &str, list: &[crate::ics::IcsEvent]) {
+    pub fn set_link_events(&mut self, link: &str, list: &[IcsEvent]) {
         self.data.events.retain(|e| e.cal != link);
         let id = self.next_event_id();
         let new: Vec<Event> = list.iter().enumerate().map(|(i, e)| Self::from_ics(e, id + i as i64, link, 0)).collect();
@@ -623,6 +736,148 @@ impl Store {
         self.data.cal_links.retain(|l| l.id != id);
         self.data.events.retain(|e| e.cal != id);
         self.data.cal_links.len() != n
+    }
+
+    /// A new account, under an id of its own (`a.id` is not looked at)
+    pub fn add_account(&mut self, a: Account) -> String {
+        let used = self.data.accounts.iter().filter_map(|a| a.id.strip_prefix('a')?.parse().ok()).max().unwrap_or(0);
+        self.data.last_account = self.data.last_account.max(used) + 1;
+        let id = format!("a{}", self.data.last_account);
+        self.data.accounts.push(Account { id: id.clone(), ..a });
+        id
+    }
+
+    /// An account with its calendars, events and unsent changes. Gives the
+    /// ids of its calendars: the caller drops their files
+    /// (`calcache::remove`) and the password (`accounts::set_pass`)
+    #[must_use = "their calcache files are the caller's to remove"]
+    pub fn remove_account(&mut self, id: &str) -> Vec<String> {
+        self.data.accounts.retain(|a| a.id != id);
+        self.drop_account_cals(|c| c.account == id)
+    }
+
+    /// Drops these calendars with their events and unsent changes
+    fn drop_account_cals(&mut self, gone: impl Fn(&AccountCal) -> bool) -> Vec<String> {
+        let ids: Vec<String> = self.data.account_cals.iter().filter(|c| gone(c)).map(|c| c.id.clone()).collect();
+        if !ids.is_empty() {
+            self.data.account_cals.retain(|c| !ids.contains(&c.id));
+            self.data.events.retain(|e| !ids.contains(&e.cal));
+            self.data.pending.retain(|p| !ids.contains(&p.cal));
+        }
+        ids
+    }
+
+    /// The account's calendars as the server lists them now. A known one
+    /// (same href) keeps its id, `shown` and where its sync got to; one no
+    /// longer listed goes with its events and unsent changes. Gives the ids
+    /// of those: the caller drops their files (`calcache::remove`). An
+    /// empty list changes nothing: a bad answer must not cost the calendars
+    #[must_use = "their calcache files are the caller's to remove"]
+    pub fn set_account_cals(&mut self, account: &str, list: &[RemoteCal]) -> Vec<String> {
+        // the account may have been removed in the meantime
+        if list.is_empty() || !self.data.accounts.iter().any(|a| a.id == account) {
+            return Vec::new();
+        }
+        let used = self.data.account_cals.iter().filter_map(|c| c.id.rsplit_once("/c")?.1.parse().ok()).max().unwrap_or(0);
+        self.data.last_account_cal = self.data.last_account_cal.max(used);
+        let gone = self.drop_account_cals(|c| c.account == account && !list.iter().any(|r| r.href == c.href));
+        for r in list {
+            let at = match self.data.account_cals.iter().position(|c| c.account == account && c.href == r.href) {
+                Some(i) => i,
+                None => {
+                    self.data.last_account_cal += 1;
+                    let id = format!("{account}/c{}", self.data.last_account_cal);
+                    self.data.account_cals.push(AccountCal { id, account: account.into(), href: r.href.clone(), shown: true, ..Default::default() });
+                    self.data.account_cals.len() - 1
+                }
+            };
+            // the server's ctag and token of now are not ours: nothing was synced up to them
+            let c = &mut self.data.account_cals[at];
+            c.name = r.name.clone();
+            c.color = r.color.clone();
+            c.writable = r.writable;
+        }
+        gone
+    }
+
+    /// All the events of an account's calendar (href, event), in place of
+    /// what it had. An event already there keeps its id and `reminded`. A
+    /// resource with an unsent change is left alone: a put keeps the
+    /// phone's version, a delete keeps it hidden
+    pub fn set_account_events(&mut self, cal: &str, list: &[(String, IcsEvent)]) {
+        // removed while it was syncing
+        if !self.data.account_cals.iter().any(|c| c.id == cal) {
+            return;
+        }
+        let waiting: HashMap<&str, bool> = self.data.pending.iter().map(|p| (p.href.as_str(), p.op == "delete")).collect();
+        let mut id = self.next_event_id();
+        // what was there, by (href, date, uid); two of a series can fall on one day
+        let mut old: HashMap<(String, String, String), Vec<Event>> = HashMap::new();
+        let mut events = Vec::with_capacity(self.data.events.len());
+        for e in std::mem::take(&mut self.data.events) {
+            if e.cal != cal || waiting.get(e.href.as_str()) == Some(&false) {
+                events.push(e);
+            } else if !waiting.contains_key(e.href.as_str()) {
+                old.entry((e.href.clone(), e.date.clone(), e.uid.clone())).or_default().push(e);
+            }
+        }
+        let list: Vec<&(String, IcsEvent)> = list.iter().filter(|(href, _)| !waiting.contains_key(href.as_str())).collect();
+        let mut take = |(href, e): &(String, IcsEvent), same_time: bool| {
+            let v = old.get_mut(&(href.clone(), e.date.clone(), e.uid.clone()))?;
+            let i = v.iter().position(|o| !same_time || o.time == e.time)?;
+            Some(v.remove(i))
+        };
+        // same time first, for all of them, then whatever is left
+        let mut found: Vec<Option<Event>> = list.iter().map(|x| take(x, true)).collect();
+        for (f, x) in found.iter_mut().zip(&list) {
+            if f.is_none() {
+                *f = take(x, false);
+            }
+        }
+        for ((href, e), was) in list.into_iter().zip(found) {
+            // the alarm's own minutes: rounded, an edit would change it on the server
+            let remind = if e.all_day { 0 } else { e.alarm.unwrap_or(0) };
+            let mut new = Event { href: href.clone(), repeats: e.repeats, multi_day: e.multi_day, ..Self::from_ics(e, id, cal, remind) };
+            match was {
+                Some(o) => (new.id, new.reminded) = (o.id, o.reminded),
+                None => id += 1,
+            }
+            events.push(new);
+        }
+        self.data.events = events;
+    }
+
+    /// Adds a change to send, under a new `seq` (`p.seq` is not looked at).
+    /// It takes the place of a waiting one for the same href, and keeps
+    /// what that one knew of the server (`etag_seen`, `is_new`). A new
+    /// event deleted before it was sent leaves nothing to send
+    pub fn queue(&mut self, mut p: Pending) {
+        let used = self.data.pending.iter().map(|p| p.seq).max().unwrap_or(0);
+        if let Some(i) = self.data.pending.iter().position(|w| w.href == p.href) {
+            let first = self.data.pending.remove(i);
+            if first.is_new && p.op == "delete" {
+                self.data.last_pending = self.data.last_pending.max(used);
+                return;
+            }
+            (p.etag_seen, p.is_new) = (first.etag_seen, first.is_new);
+        }
+        self.data.last_pending = self.data.last_pending.max(used) + 1;
+        p.seq = self.data.last_pending;
+        self.data.pending.push(p);
+    }
+
+    /// The change `seq` is dealt with. False when it is no longer waiting:
+    /// it was changed, deleted or wiped while it was being sent
+    pub fn pending_done(&mut self, seq: i64) -> bool {
+        let n = self.data.pending.len();
+        self.data.pending.retain(|p| p.seq != seq);
+        self.data.pending.len() != n
+    }
+
+    /// Can the event not be changed on the phone? Link calendars, calendars
+    /// the server does not let us write, series and events over more days
+    pub fn event_readonly(&self, e: &Event) -> bool {
+        e.repeats || e.multi_day || !(e.cal.is_empty() || self.data.account_cals.iter().any(|c| c.id == e.cal && c.writable))
     }
 
     pub fn contact_name(&self, number: &str) -> Option<String> {
@@ -1062,6 +1317,302 @@ mod tests {
         assert_eq!(v.len(), 4);
     }
 
+    // ---- accounts ----
+
+    fn remote(href: &str, name: &str) -> RemoteCal {
+        RemoteCal { href: href.into(), name: name.into(), color: "#336699".into(), ctag: "server-ctag".into(), sync_token: "server-token".into(), writable: true }
+    }
+
+    const CAL: &str = "https://dav.example.org/ada/home/";
+
+    /// One account with one calendar: "a1/c1"
+    fn with_account() -> Store {
+        let mut s = Store::memory(Data::default());
+        assert_eq!(s.add_account(Account { kind: "caldav".into(), user: "ada".into(), cal: true, ..Default::default() }), "a1");
+        assert!(s.set_account_cals("a1", &[remote(CAL, "Home")]).is_empty());
+        assert_eq!(s.data.account_cals[0].id, "a1/c1");
+        s
+    }
+
+    fn href(n: &str) -> String {
+        format!("{CAL}{n}.ics")
+    }
+
+    fn on_server(n: &str, date: &str, time: &str, title: &str) -> (String, IcsEvent) {
+        (href(n), IcsEvent { uid: format!("uid-{n}"), date: date.into(), time: time.into(), title: title.into(), alarm: Some(15), ..Default::default() })
+    }
+
+    fn put(n: &str, etag: &str, body: &str, is_new: bool) -> Pending {
+        Pending { cal: "a1/c1".into(), href: href(n), op: "put".into(), uid: format!("uid-{n}"), etag_seen: etag.into(), body: body.into(), title: body.into(), is_new, ..Default::default() }
+    }
+
+    fn del(n: &str, etag: &str) -> Pending {
+        Pending { op: "delete".into(), body: String::new(), ..put(n, etag, "", false) }
+    }
+
+    fn titles(s: &Store) -> Vec<&str> {
+        let mut v: Vec<&str> = s.data.events.iter().map(|e| e.title.as_str()).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn resync_keeps_ids_and_reminded() {
+        let mut s = with_account();
+        let phone = s.add_event("2026-12-01", "09:00", "Mine");
+        let list = [on_server("a", "2026-12-02", "10:00", "A"), on_server("b", "2026-12-03", "11:00", "B")];
+        s.set_account_events("a1/c1", &list);
+        let a = s.data.events.iter_mut().find(|e| e.title == "A").unwrap();
+        assert_eq!((a.cal.as_str(), a.href.as_str(), a.uid.as_str(), a.remind), ("a1/c1", href("a").as_str(), "uid-a", 15));
+        a.reminded = true;
+        let before = s.data.events.clone();
+        s.set_account_events("a1/c1", &list);
+        assert_eq!(s.data.events, before);
+        // a new title and a new event: the ids known stay, the new one is its own
+        let more = [on_server("c", "2026-12-03", "08:00", "C"), on_server("a", "2026-12-02", "10:00", "A2"), list[1].clone()];
+        s.set_account_events("a1/c1", &more);
+        let find = |t: &str| s.data.events.iter().find(|e| e.title == t).unwrap();
+        let old = |t: &str| before.iter().find(|e| e.title == t).unwrap().id;
+        assert_eq!((find("A2").id, find("A2").reminded), (old("A"), true));
+        assert_eq!(find("B").id, old("B"));
+        assert!(!find("C").reminded);
+        let ids: std::collections::HashSet<i64> = s.data.events.iter().map(|e| e.id).collect();
+        assert_eq!(ids.len(), 4);
+        assert_eq!(find("Mine").id, phone);
+        // gone from the list, gone from the phone
+        s.set_account_events("a1/c1", &list[..1]);
+        assert_eq!(titles(&s), ["A", "Mine"]);
+    }
+
+    #[test]
+    fn two_on_one_day_keep_their_own_ids() {
+        // a series twice a day: the same address, date and uid
+        let mut s = with_account();
+        let (morning, evening) = (on_server("a", "2026-12-02", "08:00", "Pill"), on_server("a", "2026-12-02", "20:00", "Pill"));
+        s.set_account_events("a1/c1", &[morning.clone(), evening.clone()]);
+        let id = |s: &Store, t: &str| s.data.events.iter().find(|e| e.time == t).map(|e| (e.id, e.reminded));
+        s.data.events.iter_mut().find(|e| e.time == "08:00").unwrap().reminded = true;
+        let (m, e) = (id(&s, "08:00").unwrap(), id(&s, "20:00").unwrap());
+        assert_ne!(m.0, e.0);
+        // the other way round, and with a third one before them
+        let third = on_server("a", "2026-12-02", "06:00", "Pill");
+        s.set_account_events("a1/c1", &[third, evening, morning]);
+        assert_eq!((id(&s, "08:00"), id(&s, "20:00")), (Some(m), Some(e)));
+        let t = id(&s, "06:00").unwrap();
+        assert!(t.0 != m.0 && t.0 != e.0 && !t.1);
+        // moved within the day: still the same event
+        s.set_account_events("a1/c1", &[on_server("a", "2026-12-02", "21:00", "Pill")]);
+        assert_eq!(s.data.events.len(), 1);
+        assert!([m.0, e.0, t.0].contains(&s.data.events[0].id));
+    }
+
+    #[test]
+    fn account_events_without_alarm_have_no_reminder() {
+        let mut s = with_account();
+        let (h, e) = on_server("a", "2026-12-02", "10:00", "A");
+        let (h2, day) = on_server("b", "2026-12-02", "", "B");
+        s.set_account_events("a1/c1", &[(h, IcsEvent { alarm: None, ..e }), (h2, IcsEvent { all_day: true, ..day })]);
+        assert_eq!(s.data.events.len(), 2);
+        assert!(s.data.events.iter().all(|e| e.remind == 0), "nor does an all-day one, as for an imported file");
+    }
+
+    #[test]
+    fn events_of_an_unknown_calendar_are_not_kept() {
+        // the account was removed while it was syncing
+        let mut s = with_account();
+        let _ = s.remove_account("a1");
+        s.set_account_events("a1/c1", &[on_server("a", "2026-12-02", "10:00", "A")]);
+        assert!(s.data.events.is_empty());
+        assert!(s.set_account_cals("a1", &[remote(CAL, "Home")]).is_empty());
+        assert!(s.data.account_cals.is_empty());
+    }
+
+    #[test]
+    fn a_waiting_put_keeps_the_phones_version() {
+        let mut s = with_account();
+        let list = [on_server("a", "2026-12-02", "10:00", "A"), on_server("b", "2026-12-03", "11:00", "B")];
+        s.set_account_events("a1/c1", &list);
+        // edited here (moved to another day), and one made here
+        let e = s.data.events.iter_mut().find(|e| e.title == "A").unwrap();
+        (e.title, e.date) = ("A here".into(), "2026-12-09".into());
+        let id = s.next_event_id();
+        s.data.events.push(Event { id, cal: "a1/c1".into(), href: href("new"), uid: "uid-new".into(), ..Event::new("2026-12-05", "12:00", "New here") });
+        s.queue(put("a", "1", "A here", false));
+        s.queue(put("new", "", "New here", true));
+        let kept: Vec<Event> = s.data.events.iter().filter(|e| e.title.ends_with("here")).cloned().collect();
+        s.set_account_events("a1/c1", &list);
+        assert_eq!(titles(&s), ["A here", "B", "New here"]);
+        assert!(kept.iter().all(|k| s.data.events.contains(k)));
+        // also when the server lists nothing at all
+        s.set_account_events("a1/c1", &[]);
+        assert_eq!(titles(&s), ["A here", "New here"]);
+        // sent: the server's word counts again
+        for q in s.data.pending.iter().map(|p| p.seq).collect::<Vec<_>>() {
+            assert!(s.pending_done(q));
+        }
+        s.set_account_events("a1/c1", &list);
+        assert_eq!(titles(&s), ["A", "B"]);
+    }
+
+    #[test]
+    fn a_waiting_delete_stays_hidden() {
+        let mut s = with_account();
+        let list = [on_server("a", "2026-12-02", "10:00", "A"), on_server("b", "2026-12-03", "11:00", "B")];
+        s.set_account_events("a1/c1", &list);
+        let id = s.data.events.iter().find(|e| e.title == "A").unwrap().id;
+        s.delete_event(id);
+        s.queue(del("a", "1"));
+        s.set_account_events("a1/c1", &list);
+        assert_eq!(titles(&s), ["B"]);
+        let q = s.data.pending[0].seq;
+        assert!(s.pending_done(q));
+        s.set_account_events("a1/c1", &list);
+        assert_eq!(titles(&s), ["A", "B"]);
+    }
+
+    #[test]
+    fn queue_merges() {
+        let mut s = with_account();
+        s.queue(put("a", "1", "first", false));
+        s.queue(put("b", "7", "other", false));
+        s.queue(put("a", "2", "second", false));
+        assert_eq!(s.data.pending.len(), 2);
+        let p = s.data.pending.iter().find(|p| p.href == href("a")).unwrap();
+        assert_eq!((p.op.as_str(), p.etag_seen.as_str(), p.body.as_str(), p.is_new), ("put", "1", "second", false));
+        // put, then delete: one delete with the first etag
+        s.queue(del("a", "2"));
+        assert_eq!(s.data.pending.len(), 2);
+        let p = s.data.pending.iter().find(|p| p.href == href("a")).unwrap();
+        assert_eq!((p.op.as_str(), p.etag_seen.as_str(), p.body.as_str(), p.is_new), ("delete", "1", "", false));
+        // new, changed, deleted: the server never needs to know
+        s.queue(put("n", "", "new", true));
+        s.queue(put("n", "", "new again", false));
+        let p = s.data.pending.iter().find(|p| p.href == href("n")).unwrap();
+        assert!(p.is_new);
+        assert_eq!(p.body, "new again");
+        s.queue(del("n", ""));
+        assert!(s.data.pending.iter().all(|p| p.href != href("n")));
+        assert_eq!(s.data.pending.len(), 2);
+        assert!(s.data.pending.windows(2).all(|w| w[0].seq < w[1].seq), "oldest first");
+    }
+
+    #[test]
+    fn an_edit_during_the_upload_is_not_lost() {
+        let mut s = with_account();
+        s.queue(put("a", "1", "first", false));
+        let sent = s.data.pending[0].seq;
+        s.queue(put("a", "1", "second", false));
+        assert!(!s.pending_done(sent), "the item sent is no longer the one waiting");
+        assert_eq!(s.data.pending.len(), 1);
+        let newer = s.data.pending[0].seq;
+        assert!(s.pending_done(newer));
+        assert!(!s.pending_done(newer));
+        // a number is not used twice, not even once the queue is empty
+        s.queue(put("n", "", "new", true));
+        let sent = s.data.pending[0].seq;
+        s.queue(del("n", ""));
+        s.queue(put("b", "1", "b", false));
+        assert!(!s.pending_done(sent));
+        assert_eq!(s.data.pending.len(), 1);
+    }
+
+    #[test]
+    fn calendars_follow_the_server_list() {
+        let mut s = with_account();
+        let work = "https://dav.example.org/ada/work/";
+        assert!(s.set_account_cals("a1", &[remote(work, "Work"), remote(CAL, "Home")]).is_empty());
+        let c = s.data.account_cals.iter_mut().find(|c| c.id == "a1/c1").unwrap();
+        assert!(c.shown);
+        assert_eq!((c.sync_token.as_str(), c.ctag.as_str()), ("", ""), "nothing is synced yet, whatever the server's token is");
+        (c.shown, c.sync_token, c.ctag, c.last_daily) = (false, "t1".into(), "g1".into(), "2026-12-26".into());
+        s.data.events.push(Event { cal: "a1/c2".into(), href: format!("{work}x.ics"), ..Event::new("2026-12-02", "10:00", "Work thing") });
+        s.set_account_events("a1/c1", &[on_server("a", "2026-12-02", "10:00", "A")]);
+        s.queue(put("a", "1", "A", false));
+        s.queue(Pending { cal: "a1/c2".into(), href: format!("{work}x.ics"), op: "put".into(), ..Default::default() });
+        // an empty answer is no answer
+        assert!(s.set_account_cals("a1", &[]).is_empty());
+        assert_eq!((s.data.account_cals.len(), s.data.events.len(), s.data.pending.len()), (2, 2, 2));
+        // renamed and made read only: what the phone knows about it stays
+        let home = RemoteCal { writable: false, ..remote(CAL, "Family") };
+        assert_eq!(s.set_account_cals("a1", &[home]), ["a1/c2"]);
+        assert_eq!(s.data.account_cals.len(), 1);
+        let c = &s.data.account_cals[0];
+        assert_eq!((c.id.as_str(), c.name.as_str(), c.writable, c.shown), ("a1/c1", "Family", false, false));
+        assert_eq!((c.sync_token.as_str(), c.ctag.as_str(), c.last_daily.as_str()), ("t1", "g1", "2026-12-26"));
+        assert_eq!(titles(&s), ["A"]);
+        assert_eq!(s.data.pending.len(), 1);
+        // it comes back: a calendar of its own, not the old name again
+        let _ = s.set_account_cals("a1", &[remote(CAL, "Home"), remote(work, "Work")]);
+        assert_eq!(s.data.account_cals[1].id, "a1/c3");
+    }
+
+    #[test]
+    fn remove_account_drops_its_data() {
+        let mut s = with_account();
+        s.add_event("2026-12-01", "09:00", "Mine");
+        assert_eq!(s.add_account(Account::default()), "a2");
+        let _ = s.set_account_cals("a2", &[remote("https://other.example/c/", "Other")]);
+        let other = s.data.account_cals[1].id.clone();
+        s.set_account_events("a1/c1", &[on_server("a", "2026-12-02", "10:00", "A")]);
+        s.set_account_events(&other, &[("https://other.example/c/z.ics".into(), IcsEvent { date: "2026-12-02".into(), title: "Z".into(), ..Default::default() })]);
+        s.queue(put("a", "1", "A", false));
+        s.queue(Pending { cal: other.clone(), href: "https://other.example/c/z.ics".into(), op: "delete".into(), ..Default::default() });
+        assert_eq!(s.remove_account("a1"), ["a1/c1"]);
+        assert_eq!(s.data.accounts.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["a2"]);
+        assert_eq!(s.data.account_cals.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), [other.as_str()]);
+        assert_eq!(titles(&s), ["Mine", "Z"]);
+        assert_eq!(s.data.pending.len(), 1);
+        // an id is not given twice: a late answer or an old password would
+        // end up in the wrong account
+        let _ = s.remove_account("a2");
+        assert_eq!(s.add_account(Account::default()), "a3");
+    }
+
+    #[test]
+    fn readonly_rules() {
+        let mut s = with_account();
+        let _ = s.set_account_cals("a1", &[remote(CAL, "Home"), RemoteCal { writable: false, ..remote("https://dav.example.org/holidays/", "Holidays") }]);
+        let link = s.add_link("Team", "x.org");
+        let ev = |cal: &str| Event { cal: cal.into(), ..Event::new("2026-12-02", "10:00", "E") };
+        assert!(!s.event_readonly(&ev("")));
+        assert!(!s.event_readonly(&ev("a1/c1")));
+        assert!(s.event_readonly(&ev("a1/c2")));
+        assert!(s.event_readonly(&ev(&link)));
+        assert!(s.event_readonly(&ev("a9/c9")), "a calendar no longer there");
+        assert!(s.event_readonly(&Event { repeats: true, ..ev("a1/c1") }));
+        assert!(s.event_readonly(&Event { multi_day: true, ..ev("a1/c1") }));
+        // from the server the two marks come along...
+        let (h, e) = on_server("a", "2026-12-02", "10:00", "A");
+        s.set_account_events("a1/c1", &[(h, IcsEvent { repeats: true, multi_day: true, ..e.clone() })]);
+        assert!(s.data.events[0].repeats && s.data.events[0].multi_day);
+        // ...but a file's events are the phone's own, each one to change
+        s.import_events(&[IcsEvent { repeats: true, multi_day: true, ..e }], 0);
+        let own = s.data.events.iter().find(|e| e.cal.is_empty()).unwrap();
+        assert!(!s.event_readonly(own));
+    }
+
+    #[test]
+    fn a_file_from_before_accounts_loads() {
+        let d: Data = serde_json::from_str(r#"{"events":[{"date":"2026-12-02","time":"10:00","title":"A","id":3,"cal":"l1"}],"cal_links":[{"id":"l1","name":"L","host":"x.org"}]}"#).unwrap();
+        assert!(d.accounts.is_empty() && d.account_cals.is_empty() && d.pending.is_empty());
+        let e = &d.events[0];
+        assert!(e.href.is_empty() && !e.repeats && !e.multi_day);
+        let text = serde_json::to_string(e).unwrap();
+        assert!(!text.contains("href") && !text.contains("repeats") && !text.contains("multi_day"), "{text}");
+        // half-written records of a version in between load too
+        let d: Data = serde_json::from_str(r#"{"accounts":[{"id":"a4"}],"account_cals":[{"id":"a4/c7","account":"a4"}],"pending":[{"seq":9,"href":"h"}]}"#).unwrap();
+        assert!(d.account_cals[0].shown);
+        let mut s = Store::memory(d);
+        // and the numbers go on from what is there
+        assert_eq!(s.add_account(Account::default()), "a5");
+        let _ = s.set_account_cals("a5", &[remote(CAL, "Home")]);
+        assert_eq!(s.data.account_cals[1].id, "a5/c8");
+        s.queue(put("a", "1", "A", false));
+        assert_eq!(s.data.pending[1].seq, 10);
+        let again: Data = serde_json::from_str(&serde_json::to_string(&s.data).unwrap()).unwrap();
+        assert_eq!((again.accounts, again.account_cals, again.pending), (s.data.accounts, s.data.account_cals, s.data.pending));
+    }
+
     #[test]
     fn save_and_reload() {
         let dir = std::env::temp_dir().join(format!("cheip-test-{}", std::process::id()));
@@ -1071,5 +1622,26 @@ mod tests {
         let r = Store::open(dir.clone());
         assert_eq!(r.data.notes.len(), 1);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn wiping_the_calendar_keeps_the_accounts() {
+        let mut s = with_account();
+        // a name of its own: the cache file is in the real data folder
+        let id = format!("test-wipe/c{}", std::process::id());
+        s.data.accounts[0].last_sync = 5;
+        let c = &mut s.data.account_cals[0];
+        c.id = id.clone();
+        c.shown = false;
+        (c.ctag, c.sync_token, c.last_daily) = ("g".into(), "t".into(), "2026-12-26".into());
+        s.set_account_events(&id, &[on_server("a", "2026-12-02", "10:00", "A")]);
+        s.queue(Pending { cal: id.clone(), ..put("a", "1", "A", false) });
+        assert!(crate::calcache::save(&id, &[]));
+        crate::controller::wipe_app_data(&mut s.data, "calendar");
+        assert!(s.data.events.is_empty() && s.data.pending.is_empty());
+        assert_eq!(crate::calcache::load(&id), None);
+        assert_eq!((s.data.accounts.len(), s.data.accounts[0].last_sync), (1, 0));
+        let c = &s.data.account_cals[0];
+        assert_eq!((c.ctag.as_str(), c.sync_token.as_str(), c.last_daily.as_str(), c.shown), ("", "", "", false), "all comes again");
     }
 }

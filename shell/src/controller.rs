@@ -190,6 +190,16 @@ pub fn wipe_app_data(d: &mut crate::store::Data, id: &str) {
                 crate::vault::set(&format!("cal_link:{}", l.id), None);
             }
             d.cal_links.clear();
+            // the accounts are Settings' own: they stay, and their calendars
+            // come again from nothing. Unsent changes go
+            d.pending.clear();
+            for c in &mut d.account_cals {
+                crate::calcache::remove(&c.id);
+                c.forget_sync();
+            }
+            for a in &mut d.accounts {
+                a.last_sync = 0;
+            }
         }
         "browser" => d.bookmarks.clear(),
         "weather" => d.cities.clear(),
