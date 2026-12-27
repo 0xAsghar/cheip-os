@@ -1,4 +1,4 @@
-# Samsung Galaxy Tab S3 (`samsung-gts3lwifi` — SM-T820 / SM-T825)
+# Samsung Galaxy Tab S3 (`samsung-gts3lwifi` - SM-T820 / SM-T825)
 
 I got Cheip OS 0.6.46 running on my SM-T825. It boots through lk2nd and lands on the shell at 2048x1536. This page says what worked when I tried it, and what still does not. `device.json` has the same list in machine readable form (`works` / `missing`, `tested: 0.6.46`).
 
@@ -20,7 +20,7 @@ They share one kernel and one rootfs. lk2nd picks the right device tree from `qc
 - Flashlight works.
 - Waydroid works. F-Droid and Aurora launch, though the first start is slow while the container wakes up.
 
-What does not work yet: S Pen, camera, microphone, sensors, rotation, suspend, fingerprint, modem. The cameras are the closest miss — IMX258 and S5K5E3 show up through libcamera, then opening one times out on the CCI bus. I included small softisp tuning files in `pkg/` because the pipeline needs them once that timeout is fixed. The microphone lists ALSA routes but fails to record; it needs a proper UCM route for this tablet. The Egis ET510 fingerprint reader needs stock blobs and TrustZone, so I left it out.
+What does not work yet: S Pen, camera, microphone, sensors, rotation, suspend, fingerprint, modem. The cameras are the closest miss - IMX258 and S5K5E3 show up through libcamera, then opening one times out on the CCI bus. I included small softisp tuning files in `pkg/` because the pipeline needs them once that timeout is fixed. The microphone lists ALSA routes but fails to record; it needs a proper UCM route for this tablet. The Egis ET510 fingerprint reader needs stock blobs and TrustZone, so I left it out.
 
 Two settings came out of testing on the tablet itself. The automatic UI scale (5.69) made everything enormous and 1.5 was too small, so `pkg/shell.env` sets `SLINT_SCALE_FACTOR=2.5`. `gts3-cpu-governor` also pins every core to the `performance` governor with a 1.2 GHz floor, because `cheip-helper` keeps resetting it to `schedutil` and the UI felt laggy after each reboot.
 
@@ -38,11 +38,11 @@ To go back to Android, flash the stock firmware for your exact model and CSC wit
 
 ## Files in this folder
 
-- [`device.json`](device.json) — status and the works/missing list.
-- [`install.json`](install.json) — the steps the web installer shows.
-- [`pkg/`](pkg) — the `cheip-device-samsung-gts3lwifi` package. These OpenRC helpers stand in for the systemd units of `device-samsung-gts3lwifi`; [`pkg/gts3-openrc-compat.md`](pkg/gts3-openrc-compat.md) maps each one.
-- [`kernel/README.md`](kernel/README.md) — where the kernel comes from and how it is pinned.
-- [`build.sh`](build.sh) — builds the device and kernel packages from [wh1ter0z3/gts3lwifi-mainline](https://github.com/wh1ter0z3/gts3lwifi-mainline), pinned to commit `2f7425911323c3261133bed6aeacfe368ff5f83a` with the tarball checked by sha512. Add the `image` argument and it also installs and exports a flashable image.
+- [`device.json`](device.json) - status and the works/missing list.
+- [`install.json`](install.json) - the steps the web installer shows.
+- [`pkg/`](pkg) - the `cheip-device-samsung-gts3lwifi` package. These OpenRC helpers stand in for the systemd units of `device-samsung-gts3lwifi`; [`pkg/gts3-openrc-compat.md`](pkg/gts3-openrc-compat.md) maps each one.
+- [`kernel/README.md`](kernel/README.md) - where the kernel comes from and how it is pinned.
+- [`build.sh`](build.sh) - builds the device and kernel packages from [wh1ter0z3/gts3lwifi-mainline](https://github.com/wh1ter0z3/gts3lwifi-mainline), pinned to commit `2f7425911323c3261133bed6aeacfe368ff5f83a` with the tarball checked by sha512. Add the `image` argument and it also installs and exports a flashable image.
 
 ## Bring-up notes worth knowing
 
