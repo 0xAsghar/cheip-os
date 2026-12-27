@@ -185,7 +185,8 @@ the Cheip OS shell, placed in the `cache` partition (400 MB, ext4). The boot
 image carries the kernel (7.4.0-rc6-next + the 7 patches), the board DTB and an
 initramfs with `FW_HX83102E_TXD.bin`; `/etc/cheip-conn.sh` is the `::sysinit:`
 script that starts udev, seatd and `cheip-shell`. Full reports per experiment
-are in `reportes/`; raw logs stay in `datos/` (not in git).
+are in `reportes/`, photos of the screen in `evidencias/`; raw logs stay in
+`datos/` (not in git).
 
 - **Display and backlight (E84..E92)**: panel Himax HX83 driven by
   `panel-himax-hx83102` (`realme,rmp2103-hx83`); brightness goes through the
