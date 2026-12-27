@@ -1,0 +1,29 @@
+{
+  "name": "Samsung Galaxy Tab S3 (SM-T820 / SM-T825)",
+  "codename": "samsung-gts3lwifi",
+  "arch": "aarch64",
+  "pmos_device": "samsung-gts3lwifi",
+  "status": "port",
+  "maintainer": "cheip-tab-s3-port",
+  "works": [],
+  "missing": [
+    "display",
+    "touch",
+    "s-pen",
+    "gpu",
+    "wifi",
+    "bluetooth",
+    "audio",
+    "battery",
+    "charging",
+    "sensors",
+    "rotation",
+    "camera",
+    "suspend",
+    "modem"
+  ],
+  "install": "emmc",
+  "notes": "Qualcomm APQ8096 (SM-T820, Wi-Fi) / MSM8996 (SM-T825, LTE), Snapdragon 820, 4 GB RAM, Adreno 530 (freedreno, OpenGL ES 3.1), 2048x1536 9.7 in Super AMOLED (ams968hh01). One kernel and one rootfs cover both models; lk2nd picks the DTB by qcom,msm-id (291 SM-T820, 246 SM-T825). Kernel: mainline Linux 7.3.1 from wh1ter0z3/gts3lwifi-mainline (linux-postmarketos-qcom-msm8996 7.3.1-r33). Cheip OS uses OpenRC: gts3-firmware and gts3-bdaddr come from device-samsung-gts3lwifi-openrc, the remaining systemd helpers are covered by cheip-device-samsung-gts3lwifi. Mainline kernel and OpenRC console boot on the SM-T825 (display, touch, USB networking and SSH come up); the Cheip OS shell has not been tested on hardware yet. Wi-Fi, GPU, Venus, ADSP and SLPI firmware is not redistributable: gts3-firmware copies it from the tablet's own partitions at boot. Nothing moves from missing to works until tested on hardware.",
+  "soc": "Snapdragon 820 (APQ8096 / MSM8996)",
+  "ram": "4 GB"
+}
