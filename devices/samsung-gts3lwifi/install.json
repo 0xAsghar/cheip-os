@@ -55,8 +55,8 @@
             "es": "Flashear el rootfs y la imagen boot de Cheip OS"
           },
           "body": {
-            "en": "Flash the rootfs to userdata with `fastboot flash userdata samsung-gts3lwifi.img` (or `pmbootstrap flasher flash_rootfs`) and the kernel/initramfs behind lk2nd with `fastboot flash boot samsung-gts3lwifi-boot.img` (or `pmbootstrap flasher flash_kernel`). lk2nd stays preserved in the first 4 MiB of boot.",
-            "es": "Flasheá el rootfs en userdata con `fastboot flash userdata samsung-gts3lwifi.img` (o `pmbootstrap flasher flash_rootfs`) y el kernel/initramfs detrás de lk2nd con `fastboot flash boot samsung-gts3lwifi-boot.img` (o `pmbootstrap flasher flash_kernel`). lk2nd se conserva en los primeros 4 MiB de boot."
+            "en": "Flash the rootfs to userdata with `fastboot flash userdata samsung-gts3lwifi.img` (or `pmbootstrap flasher flash_rootfs`) and the kernel/initramfs behind lk2nd with `fastboot flash boot boot.img` (or `pmbootstrap flasher flash_kernel`). lk2nd stays preserved in the first 4 MiB of boot.",
+            "es": "Flasheá el rootfs en userdata con `fastboot flash userdata samsung-gts3lwifi.img` (o `pmbootstrap flasher flash_rootfs`) y el kernel/initramfs detrás de lk2nd con `fastboot flash boot boot.img` (o `pmbootstrap flasher flash_kernel`). lk2nd se conserva en los primeros 4 MiB de boot."
           }
         },
         {
