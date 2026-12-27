@@ -34,9 +34,11 @@ cp "$HERE/kernel/config-realme-rmp2103.aarch64" "$DEST/$KERN/"
 cp "$HERE"/kernel/*.patch "$DEST/$KERN/"
 
 # 3. Prefetch the kernel source tarball into pmbootstrap's distfiles cache.
-#    GitHub answers 429 to unauthenticated abuild fetches in CI, so we
-#    download it here with the runner token when it is available. A cached
-#    file makes abuild checksum/build skip the network entirely.
+#    GitHub answers 429 to big archive downloads, so fetch the pinned commit
+#    from mt6768-mainline/linux with git (depth 1) and archive it. This yields
+#    the same file as GitHub's auto-generated tarball, byte for byte, without
+#    needing a token. A cached file makes abuild checksum/build skip the
+#    network entirely.
 WORK=$($PMB config work)
 echo "WORK=[$WORK]" >&2
 CACHE="$WORK/cache_distfiles"
@@ -46,31 +48,33 @@ touch "$CACHE/.wtest" && echo "cache writable" >&2 && rm -f "$CACHE/.wtest"
 TAG=$(sed -n 's/^_tag="\([^"]*\)"/\1/p' "$DEST/$KERN/APKBUILD" | head -n1)
 [ -n "$TAG" ] || { echo "could not read _tag from APKBUILD" >&2; exit 1; }
 TARBALL="$CACHE/$TAG.tar.gz"
-URL="https://github.com/vicentolabs/cheip-os/releases/download/kernel-source/kernel-mt6768-3691632d.tar.gz"
+REPO_URL="https://github.com/mt6768-mainline/linux"
 if [ ! -s "$TARBALL" ]; then
   i=0
   until [ -s "$TARBALL" ]; do
     i=$((i + 1))
     if [ "$i" -ge 6 ]; then
-      echo "kernel source download failed after $i tries" >&2
+      echo "kernel source fetch failed after $i tries" >&2
       exit 1
     fi
-    echo "downloading kernel source (try $i)" >&2
-    rm -f "$TARBALL.tmp" "/tmp/ksrc.tmp"
-    if [ -n "${GITHUB_TOKEN:-}" ]; then
-      curl -fsSL --location-trusted \
-        -H "Authorization: Bearer $GITHUB_TOKEN" \
-        -o "/tmp/ksrc.tmp" "$URL" || true
-      [ -s "/tmp/ksrc.tmp" ] && mv "/tmp/ksrc.tmp" "$TARBALL.tmp"
-    else
-      curl -fsSL -o "/tmp/ksrc.tmp" "$URL" || true
-      [ -s "/tmp/ksrc.tmp" ] && mv "/tmp/ksrc.tmp" "$TARBALL.tmp"
+    echo "fetching kernel source (try $i)" >&2
+    rm -f "$TARBALL.tmp"
+    TMP=$(mktemp -d)
+    ok=0
+    if git init -q "$TMP" >/dev/null 2>&1 && \
+       git -C "$TMP" remote add origin "$REPO_URL" >/dev/null 2>&1 && \
+       git -C "$TMP" fetch --depth 1 origin "$TAG" >/dev/null 2>&1; then
+      if git -C "$TMP" archive --format=tar --prefix="linux-$TAG/" FETCH_HEAD 2>/dev/null | gzip -cn > "$TARBALL.tmp"; then
+        if [ -s "$TARBALL.tmp" ]; then
+          mv "$TARBALL.tmp" "$TARBALL"
+          ok=1
+        fi
+      fi
     fi
-    if [ -s "$TARBALL.tmp" ]; then
-      mv "$TARBALL.tmp" "$TARBALL"
-    else
-      rm -f "$TARBALL.tmp" "/tmp/ksrc.tmp"
-      echo "download failed, retrying in 60s" >&2
+    rm -rf "$TMP"
+    if [ "$ok" -ne 1 ]; then
+      rm -f "$TARBALL.tmp"
+      echo "fetch failed, retrying in 60s" >&2
       sleep 60
     fi
   done
