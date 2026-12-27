@@ -1,10 +1,16 @@
 # realme Pad (RMP2103)
 
-**Status: port in progress. Bootloader unlocked, tablet rooted, mainline kernel
-boots (E11..E70). Nothing of Cheip OS has run on the tablet yet. Since
-2026-12-20 the postmarketOS port lives here: `device-realme-rmp2103/`,
-`pmaports/linux-realme-rmp2103/` and `build.sh`. First goal: USB network
-(172.16.42.1) through the postmarketOS initramfs, then display and touch.**
+**Status: Cheip OS boots on the tablet and the shell runs (E93..E97,
+2026-12-27). Bootloader unlocked, tablet rooted, mainline kernel boots
+(E11..E70). Display and DCS backlight work (E84..E92); the Himax HX83102E
+touch driver loads its firmware and delivers real touches through libinput
+(E78..E96). Open: touch mapping/orientation (E97: the touch is read from the
+USB-C edge and the other end does nothing; a tap closes the power-menu
+scrim, so Touch reaches Slint; leading cause is the Y axis orientation).
+Wi-Fi/BT, charging, audio, suspend and GPU are not done. The port lives in
+`device-realme-rmp2103/`, `pmaports/linux-realme-rmp2103/` and `build.sh`;
+the journey is in `experimentos.md` and the per-experiment reports in
+`reportes/`.**
 
 | | |
 |---|---|
@@ -17,7 +23,7 @@ boots (E11..E70). Nothing of Cheip OS has run on the tablet yet. Since
 | RAM / storage | 4 GB / 64 GB eMMC |
 | Screen | 10.4", **1200 x 2000 at 60 Hz**, one mode only, density 240 |
 | Panel | **Himax HX83**, stock name `hx83_hdp_dsi_vdo_txd`, **video mode** |
-| Touch | **Goodix GT9886** |
+| Touch | **Himax HX83102E** (noflash), TDDI on SPI2 (`himax,hx83102e_nf`); confirmed in the live DT/sysfs, not Goodix |
 | Charging | **SGM41510** (i2c 5-0x6b) + **WT6670F** USB PD (i2c 7-0x37) |
 | PMIC | **mt6358** (regulators, fuel gauge, audio codec) |
 | Wi-Fi / BT | MediaTek **MT6631**, no mainline driver |
@@ -32,7 +38,9 @@ Read with root on 2026-12-14, not guessed:
 - Panel: `lcd_name= hx83_hdp_dsi_vdo_txd` in `/proc/cmdline`, plus
   `[KERNEL/LCM] esdcheck_cmdq,HX83` in `dmesg`. **Video mode**, not command mode.
 - Touch: every touch firmware in `/vendor/firmware` belongs to the `gt9886` family
-  (21 files, no other vendor).
+  (21 files, no other vendor). Corrected later (E78+): the live DT and sysfs on
+  the tablet say the touch is a Himax HX83102E (noflash) on SPI2
+  (`himax,hx83102e_nf`, see `kernel/0006` and `kernel/0007`).
 - Charging: `sgm41510_set_mivr` and `sgm41510_kick_wdt` in `dmesg` for the charger;
   `wt6670f_dump_register` for the PD controller. `z350`, `bq25890h` and `sy6974`
   are declared in the stock tree but stay silent.
@@ -87,8 +95,10 @@ One warning remains, and it comes from `mt6768.dtsi` itself
   `usb`, `dsi0`, Mali, efuse, pinctrl.
 - Panel driver to adapt: `panel-himax-hx83102.c` in that tree is **video mode**
   and already drives 1200-wide panels. Our panel needs one new entry there.
-- Touch: mainline has `goodix` and `novatek-nvt-ts`. Ours is Goodix, so the
-  driver family exists; the GT9886 config must come from the tablet's firmware.
+- Touch: mainline has `goodix` and `novatek-nvt-ts`, neither of them ours: the
+  touch is a Himax HX83102E (SPI2, no flash), added as
+  `kernel/0006-input-touchscreen-himax-hx83102e.patch`; its firmware
+  `FW_HX83102E_TXD.bin` is loaded from the initramfs.
 - [mt6768-mainline/u-boot](https://github.com/mt6768-mainline/u-boot): second
   stage loaded by MediaTek `lk`.
 - Fuel gauge `mt6358-gauge.c` exists. The SGM41510 charger and the WT6670F PD
@@ -114,15 +124,17 @@ One warning remains, and it comes from `mt6768.dtsi` itself
 
 ## Order of work
 
-1. Compile the draft DTS and boot plain postmarketOS, console only.
-2. Display (panel entry in `panel-himax-hx83102.c`), then touch (GT9886).
+1. Compile the draft DTS and boot plain postmarketOS, console only. *(done: E16..E36)*
+2. Display (panel Himax HX83 + DCS backlight), then touch (Himax HX83102E driver
+   and firmware). *(display/backlight done: E84..E92; touch input done: E78..E96;
+   touch orientation open: E97+)*
 3. USB networking and storage.
 4. Battery and charging (SGM41510 driver, or run without charging).
 5. Wi-Fi (MT6631: no driver, so a USB dongle at first).
 6. GPU (Mali-G52, Panfrost).
 7. Rotation, Bluetooth, audio.
 8. Suspend.
-9. Cheip OS shell on top, aarch64.
+9. Cheip OS shell on top, aarch64. *(shell runs: E93..E97)*
 
 ## Getting in, and getting back
 
@@ -136,7 +148,9 @@ One warning remains, and it comes from `mt6768.dtsi` itself
   loop, not because of the keys. So `mtkclient` cannot be used here today.
 - Back to stock: `fastboot flash boot` with
   `backups/realme Pad RMP2103/particiones/firmware-A.05/boot.img`, or `dd` from
-  Android with root. Nothing else is needed, because we only ever write `boot`.
+  Android with root. After the Cheip OS tests the `cache` partition is written
+  too: restore it with `backups/realme Pad RMP2103/respaldos-e70/cache-antes-e70.img`
+  when Android needs it.
 
 ## Install
 
@@ -164,12 +178,50 @@ Boot image: `deviceinfo_bootimg_custom_args` adds `--header_version 2 --dtb
 `bootopt=64S3,32N2,64N2` and the pstore options. USB network function: `rndis.usb0`
 (USB gadget NCM/RNDIS/serial are built into the kernel config).
 
+## Cheip OS on the tablet (E93..E97, 2026-12-27)
+
+Cheip OS shell 0.6.42 runs on the tablet over an Alpine 3.25 aarch64 rootfs with
+the Cheip OS shell, placed in the `cache` partition (400 MB, ext4). The boot
+image carries the kernel (7.4.0-rc6-next + the 7 patches), the board DTB and an
+initramfs with `FW_HX83102E_TXD.bin`; `/etc/cheip-conn.sh` is the `::sysinit:`
+script that starts udev, seatd and `cheip-shell`. Full reports per experiment
+are in `reportes/`; raw logs stay in `datos/` (not in git).
+
+- **Display and backlight (E84..E92)**: panel Himax HX83 driven by
+  `panel-himax-hx83102` (`realme,rmp2103-hx83`); brightness goes through the
+  panel DCS backlight (0x51 set / 0x52 get, max 4095, stock exponential LUT,
+  max normal 3604) and not through the SGM37604A. Off/resume follow the stock
+  Android 11 deep-sleep sequences (E91/E92). Image at 1200x2000, 60 Hz.
+- **Shell and scale (E93, E96)**: `SLINT_BACKEND=linuxkms-software`,
+  `LIBSEAT_BACKEND=noop`, `SLINT_SCALE_FACTOR=2` (1200x2000 physical,
+  600x1000 logical). Without the scale the shell used `w/360 = 3.33333` and
+  everything was huge; scale 2 was confirmed visually by the user.
+- **Hardware keys (E96)**: Volume +/- and Power are read by `shell/src/keys.rs`
+  straight from evdev (`event0`), not through libinput. Volume +/- show the
+  volume HUD; a 600 ms Power press opens the power menu (Power off / Restart /
+  Lock / Screenshot).
+- **Touch (E78..E97)**: Himax HX83102E (SPI2, no flash) driven by
+  `kernel/0006-input-touchscreen-himax-hx83102e.patch`; udev tags it
+  `ID_INPUT_TOUCHSCREEN=1`, libinput opens `event1`, and Touch events
+  (DOWN/UP/MOTION) plus `x/y_transformed` at 600x1000 arrive with values inside
+  range (E95/E96). E97: touching the screen closes the full-screen power-menu
+  scrim, so Touch reaches Slint and runs callbacks. **Open**: the mapping looks
+  flipped in Y (the user reads touches starting at the USB-C edge and the far end
+  does nothing); the touch node in patch 0007 has no `touchscreen-inverted-*`
+  property while the driver uses `touchscreen_report_pos()`. Next (E98):
+  recover the E97 logs from the cache, do a controlled orientation test, and try
+  `touchscreen-inverted-y` (then `inverted-x` / `swapped-x-y`).
+- **Not done**: Wi-Fi/BT (MT6631), charging (SGM41510/WT6670F), audio, suspend,
+  GPU (Mali-G52/Panfrost), and the cloud CI build of the aarch64 packages.
+
 ## Known issues
 
 - Wi-Fi and Bluetooth (MT6631) have no mainline driver.
 - The SGM41510 charger and the WT6670F PD controller have no mainline driver.
-- The DTS compiles but has never booted.
-- The aarch64 packages of Cheip OS do not exist yet: the release builds armv7 only.
+- Touch mapping/orientation is not fixed yet (E97): touches read from the USB-C
+  edge and the far end does nothing.
+- The cloud CI build of the aarch64 packages is not green yet; local tests use
+  the Cheip OS rootfs in a cache image.
 
 ## Test initramfs and boot image (2026-12-14)
 

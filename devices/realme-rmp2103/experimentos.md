@@ -1609,3 +1609,54 @@ Pendiente:
     en Alpine. No requiere tocar hardware.
 
 
+
+## E71-E97 (27-28 dic 2026): Cheip OS carga en la tablet
+
+Detalle completo en `reportes/` (un informe por experimento; los datos crudos
+estan en `datos/`, fuera de git). Resumen:
+
+| # | Fecha | Cambio | Resultado | Se queda |
+|---|---|---|---|---|
+| E71 | 27-dic | Solo lectura: secuencia de encendido de Android vs driver mainline | LCM stock sube GPIO34 y escribe 0x11=0x25; nuestro driver 0005 usaba 0x05/4095 | - |
+| E72 | 27-dic | Backlight alineado con stock: 0x11=0x25, max 2047, bias 10 ms, probe-init | Kernel corre; 0x36 sin ACK (SGM); sin luz | no |
+| E73 | 27-dic | HWEN (GPIO34) alto antes de probe-init | GPIO34 hi OK, 0x36 NOACK por bit-bang | no |
+| E74 | 27-dic | Regulador va09 (0.9 V) boot-on en DTS | Riel presente; 0x36 sigue sin ACK | no |
+| E75 | 27-dic | Arranque limpio sin tocar brillo (solo cache) | SGM por registro 0x00 no-PORV; OCP 0x14 ok; ACK_count=112 falso positivo mt65xx | no |
+| E76 | 27-dic | Secuencia stock del panel (bias + reset GPIO45, solo rmp2103, kernel #23) | SGM sigue 0x00 no-PORV | no |
+| E77 | 27-dic | Solo lectura: OCP a 5.5 V | OCP 0x14 = 6.0 V en mainline, igual que stock; 5.5 V daria 0x0f; no se aplica | - |
+| E78 | 27-dic | Tactil (boot E76): FW_HX83102E_TXD.bin 131072 B en /lib/firmware | FW carga, sensing enabled, input1, sin warnings | si |
+| E79 | 27-dic | Lector dd bs=16 | EINVAL (input_event arm64 = 24 B); sin datos | no |
+| E80 | 27-dic | Lector dd bs=24 | Tactil validado con dedos en Alpine: 4000 eventos, 16 pulsaciones, X 14..1187, Y 811..1964 | si (lector) |
+| E81 | 27-dic | TOUCH_FW dentro del initramfs pmOS | El probe inicial carga el firmware (boot E81) | si |
+| E82 | 27-dic | Debugfs montado; HWEN GPIO34 salida real; panel preparado | 0x36 sigue NOACK | no |
+| E83 | 27-dic | Bit-bang real con panel preparado | 0x36 NOACK con HWEN alto | no |
+| E84 | 27-dic | REA Android: brillo normal por DCS 0x51 del panel; `has_backlight = true`; quitar `backlight = <&sgm_backlight>` | Imagen y control de brillo OK (DCS 0x51/0x52) | si |
+| E85 | 27-dic | LUT exponencial stock (max normal 3604) en la backlight DCS | Verificada; imagen y brillo OK | si |
+| E86 | 27-dic | Apagado stock 0x28/50ms/0x10/120ms | Reencendido falla (DCS NOP timeout -62); pantalla negra | no |
+| E87 | 27-dic | blank=4 -> 0 sin leer actual_brightness con el panel apagado | Causa confirmada; ciclo OK | si |
+| E88 | 27-dic | Driver: campos `prepared` y `last_brightness` (cache de brillo) | Ciclo 1 OK, ciclo 2 anomalo | si |
+| E89 | 27-dic | 2 ciclos blank=4 -> leer apagado -> blank=0 | Fix confirmado; el commit no se cuelga | si |
+| E90 | 27-dic | Causa del prepare espontaneo: poll de conectores DRM (`output_poll_execute`) a ~11.9 s | Cero timeouts; la pantalla vuelve sola | si |
+| E91 | 27-dic | Apagado stock deep sleep sin gesto (0x28/40ms/0x10/70ms/0xB9/0xB1/10ms) | Ciclo limpio | si |
+| E92 | 27-dic | Reanudacion con tiempos stock (0x11 -> 150 ms -> 0x29 -> 20 ms) | 2 ciclos limpios; "parpadeo 2 veces y volvio" | si |
+| E93 | 27-dic | cheip-shell 0.6.42 sobre rootfs Cheip/Alpine (cache-e75) + initramfs pmOS + FW tactil; `cheip-conn.sh` sysinit sale rapido | Cheip OS visible; DCS 0x51/0x52 y brillo 1114->256, 3604->3584; tactil sin reaccion. El usuario pide reajustar tamano (SLINT_SCALE_FACTOR=3.33333) | si (montaje) |
+| E94 | 27-dic | Diagnostico udev/libinput en cheip-shell | udev clasifica bien (ID_INPUT_TOUCHSCREEN=1); el shell abre event1 x2 y event0 x2; libinput cargado | - |
+| E95 | 27-dic | Traza LD_PRELOAD v1 de libinput | 1 contexto (fd=21, seat0 rc=0), dispatch rc=0; llegan Touch reales (DOWN 57, UP 55, MOTION 323, FRAME 421) | - |
+| E96 | 27-dic | Traza v2 de x/y_transformed + `SLINT_SCALE_FACTOR=2` | w=600 h=1000 siempre; x 184.5..587.5, y 11.0..996.0; HUD sale con teclas (keys.rs, evdev); el usuario ve la interfaz bien ajustada; tactil sin ir | si (escala 2) |
+| E97 | 27/28-dic | Traza v3 (reloj ms, ioctl DRM, hilos, snapshots) + escala 2; logs NO extraidos | Cheip OS carga; el menu de reiniciar/apagar se cierra tocando -> el toque llega a Slint; la lectura del tactil empieza por el lado USB-C (abajo) y el otro extremo no responde. Hipotesis: eje Y invertido (`touchscreen-inverted-y`) | instrumentacion |
+
+### E97: lo que falta del tactil
+
+- El power-menu (`shell/ui/main.slint:974-1012`) solo se cierra con el TouchArea
+  a pantalla completa del velo, con una pildora o con Power otra vez. Si se cerro
+  tocando, el toque (DOWN+UP) llego a Slint y ejecuto un callback: la cadena
+  libinput -> i-slint-core Touch -> TouchArea -> callback funciona.
+- Queda el mapeo/orientacion: el driver 0006 reporta x/y con
+  `touchscreen_report_pos()` (que aplica `touchscreen-inverted-x/y` y
+  `touchscreen-swapped-x-y`), y el nodo tactil del patch 0007 no tiene ninguna
+  de esas propiedades.
+- Siguiente (E98): recuperar los logs de E97 (restaurar solo boot Android, sin
+  tocar cache, y dd del cache), prueba controlada de orientacion y cambio unico
+  `touchscreen-inverted-y` (o `inverted-x` / `swapped-x-y` si no).
+- La tablet queda con boot E93 y cache E97 (Cheip OS); Android sin restaurar.
+
