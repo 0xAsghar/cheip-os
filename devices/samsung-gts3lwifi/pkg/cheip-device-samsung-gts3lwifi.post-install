@@ -4,6 +4,7 @@
 # device-samsung-gts3lwifi-openrc.post-install.
 
 rc-update -q add gts3-battery-scale default 2>/dev/null || true
+rc-update -q add gts3-cpu-governor boot 2>/dev/null || true
 
 # Optional: only enable gts3-clock / gts3-recovery-done if dual-booting with Android/LineageOS
 if [ -f /boot/extlinux/extlinux.conf ]; then

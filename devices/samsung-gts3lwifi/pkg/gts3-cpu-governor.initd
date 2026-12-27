@@ -1,0 +1,22 @@
+#!/sbin/openrc-run
+# Set big cores (cpu2, cpu3) to performance governor for better UI responsiveness.
+# The Snapdragon 820 (MSM8996) little cores (cpu0, cpu1) already default to
+# performance; the big cores default to schedutil which ramps up too slowly
+# for touch-driven workloads on this tablet.
+description="Set CPU governor to performance on big cores"
+
+depend() {
+	need localmount
+	after bootmisc
+}
+
+start() {
+	ebegin "Setting big cores to performance governor"
+	for n in 2 3; do
+		gov="/sys/devices/system/cpu/cpu$n/cpufreq/scaling_governor"
+		if [ -w "$gov" ]; then
+			echo "performance" > "$gov" 2>/dev/null || true
+		fi
+	done
+	eend 0
+}
