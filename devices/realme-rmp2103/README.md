@@ -154,9 +154,18 @@ One warning remains, and it comes from `mt6768.dtsi` itself
 
 ## Install
 
-Draft steps are in `install.json`. This model has no lk2nd: the realme `lk`
-starts mainline Linux directly from the `boot` partition with `fastboot flash
-boot boot.img` (see `kernel/README.md`).
+Steps are in `install.json` (fastboot: write `boot.img` to `boot` and the
+system image to `userdata`; to go back, write the stock boot image from your
+backup). This model has no lk2nd: the realme `lk` starts mainline Linux
+directly from the `boot` partition with `fastboot flash boot boot.img` (see
+`kernel/README.md`).
+
+Status of this hook (2026-12-28): **draft, not tested end to end**. Cheip OS was
+booted by writing an Alpine/Cheip aarch64 rootfs to the `cache` partition
+(400 MB, ext4) and the boot image to `boot` (E93..E97). The standard flash of
+the system image from `install.json` has not been tried yet, and the cloud
+`Port images` workflow does not build the aarch64 packages yet. Always keep the
+stock `boot` and `cache` images from your own backup to return to Android.
 
 ## postmarketOS port (2026-12-20)
 

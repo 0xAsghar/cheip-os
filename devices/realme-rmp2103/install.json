@@ -6,8 +6,8 @@
         "es": "Instalar en la memoria interna (fastboot)"
       },
       "summary": {
-        "en": "Draft: replaces Android on the tablet. Not tested on a tablet yet. Make a full backup first.",
-        "es": "Borrador: reemplaza Android en la tablet. Sin probar todavía. Haz una copia de seguridad completa antes."
+        "en": "Draft: replaces Android on the tablet. Cheip OS has been booted from a rootfs written to the cache partition; the standard install below (system image outside the repo build) has not been tested end to end yet. Make a full backup first.",
+        "es": "Borrador: reemplaza Android en la tablet. Cheip OS se ha arrancado desde un rootfs escrito en la particion cache; la instalacion estandar de abajo (imagen de sistema, fuera de la compilacion del repo) todavia no se ha probado de principio a fin. Haz una copia de seguridad completa antes."
       },
       "requirements": {
         "en": [
@@ -25,28 +25,40 @@
       },
       "steps": [
         {
-          "title": { "en": "Start fastboot", "es": "Entrar en fastboot" },
+          "title": {
+            "en": "Start fastboot",
+            "es": "Entrar en fastboot"
+          },
           "body": {
             "en": "With the tablet on, run `adb reboot bootloader`.",
             "es": "Con la tablet encendida, ejecuta `adb reboot bootloader`."
           }
         },
         {
-          "title": { "en": "Write the boot image", "es": "Escribir la imagen de arranque" },
+          "title": {
+            "en": "Write the boot image",
+            "es": "Escribir la imagen de arranque"
+          },
           "body": {
             "en": "`fastboot flash boot boot.img`",
             "es": "`fastboot flash boot boot.img`"
           }
         },
         {
-          "title": { "en": "Write the system image", "es": "Escribir la imagen del sistema" },
+          "title": {
+            "en": "Write the system image",
+            "es": "Escribir la imagen del sistema"
+          },
           "body": {
             "en": "`fastboot flash userdata realme-rmp2103.img`",
             "es": "`fastboot flash userdata realme-rmp2103.img`"
           }
         },
         {
-          "title": { "en": "Start the tablet", "es": "Encender la tablet" },
+          "title": {
+            "en": "Start the tablet",
+            "es": "Encender la tablet"
+          },
           "body": {
             "en": "`fastboot reboot`. The first boot takes about a minute.",
             "es": "`fastboot reboot`. El primer arranque tarda alrededor de un minuto."
