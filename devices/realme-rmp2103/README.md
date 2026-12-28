@@ -1,10 +1,10 @@
 # realme Pad (RMP2103)
 
 Cheip OS runs on my realme Pad RMP2103. The shell starts, the panel lights up,
-brightness and the hardware keys work. Touch is not usable yet: the driver
-reads my finger and libinput delivers the events, but the coordinates arrive
-flipped. Anything listed in `works` in `device.json` is something I saw on
-this tablet; everything else is in `missing`.
+brightness and the hardware keys work. Touch works after setting
+`touchscreen-inverted-y` (E98) and `touchscreen-inverted-x` (E99) in the
+touch node. Anything listed in `works` in `device.json` is something I
+saw on this tablet; everything else is in `missing`.
 
 ## The tablet
 
@@ -43,17 +43,16 @@ I read these values from the tablet with root and adb.
   scale 2.
 - **Hardware keys**: Volume + and Volume - show the volume HUD. Holding Power
   for 600 ms opens the power menu (Power off, Restart, Lock, Screenshot).
-- **Touch input path**: the driver loads `FW_HX83102E_TXD.bin` and enables
-  sensing. libinput opens the device and receives Touch DOWN, UP and MOTION
-  events at 600 x 1000. A tap closes the full-screen power menu scrim, so Touch
-  reaches Slint and runs its callbacks. The mapping is wrong: the touch reads
-  from the USB-C edge and the far end does nothing, so touch stays in
-  `missing`.
+- **Touch**: the driver loads `FW_HX83102E_TXD.bin` and enables sensing. The
+  touch node sets `touchscreen-inverted-y` and `touchscreen-inverted-x`; with
+  both, taps, swipes and icons land where I touch (E99). The test ran with an
+  LD_PRELOAD trace and a raw event reader that made the shell laggy, so a
+  clean run without instrumentation is still pending.
 
 ## What I tried
 
-`experimentos.md` has the full log (E1 to E97), `reportes/` has the reports
-for E71 to E97, and `progreso.md` summarizes each phase, what failed and what
+`experimentos.md` has the full log (E1 to E99), `reportes/` has the reports
+for E71 to E99, and `progreso.md` summarizes each phase, what failed and what
 is left.
 
 - Boot bring-up (E1 to E36): lk checks the boot header and applies the dtbo
@@ -63,15 +62,18 @@ is left.
 - Display and backlight (E71 to E92): the stock firmware sets brightness through
   panel DCS 0x51. The SGM37604A never answered on I2C, so I dropped it and used
   the panel backlight. Off and on follow the stock deep sleep sequences.
-- Touch (E78 to E97): I wrote the Himax HX83102E driver, put its firmware in the
+- Touch (E78 to E99): I wrote the Himax HX83102E driver, put its firmware in the
   initramfs, traced libinput with an LD_PRELOAD library and measured the
   transformed coordinates. In E97 a tap reached Slint through the power menu
-  scrim. The E97 logs are still in the tablet cache.
-- Next (E98): recover those logs (restore only Android boot, read the cache),
-  run a controlled orientation test and try `touchscreen-inverted-y` in the
-  touch node of the DTS. If that does not fix it, try
-  `touchscreen-inverted-x` or `touchscreen-swapped-x-y`. The driver calls
-  `touchscreen_report_pos()`, which already honours those properties.
+  scrim. E98 added `touchscreen-inverted-y` and recovered the E97 logs from
+  the cache; that first boot showed no image because the repo DTS still had
+  the old SGM backlight property, so E98b also synced the DTS with the tested
+  E92 tree. With Y inverted the vertical axis matched but the horizontal one
+  did not. E99 added `touchscreen-inverted-x`; the user then reported that
+  touch works well. The driver calls `touchscreen_report_pos()`, which
+  honours those properties.
+- Next (E100): repeat E99 without the trace library and the raw event reader
+  to check the lag, then USB networking and the standard install.
 
 ## Install
 
@@ -126,8 +128,9 @@ and in the APKBUILD.
 
 ## Known issues
 
-- Touch mapping is wrong (E97): touches read from the USB-C edge and the far end
-  does nothing. Touch stays in `missing` until E98.
+- Touch works with both axes inverted (E99). The E98 and E99 runs used
+  LD_PRELOAD tracing and a raw event reader; without them the lag should go
+  down, but that has not been measured yet.
 - Wi-Fi and Bluetooth (MT6631) have no mainline driver.
 - The SGM41510 charger and the WT6670F PD controller have no mainline driver.
 - Audio, GPU (Mali-G52 / Panfrost), suspend, rotation and camera are not done.

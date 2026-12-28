@@ -2,7 +2,7 @@
 
 - Fecha: 2026-12-27 (lanzado de noche) / 2026-12-28 (respuesta del usuario y cierre)
 - Autor: @vicentolabs (pantalla/backlight/tactil)
-- Datos: **no extraidos**. La tablet quedo arrancada en Cheip OS; sin fastboot ni adb.
+- Datos: work-e97/logs/ (recuperados el 2026-12-28; copia local, fuera de git).
 - Montaje: boot E93 (`eb80d1b8...`) + cache E97 (`9975c30a...` = cache-e75 limpio
   + `/etc/cheip-conn.sh` E97 + `/usr/lib/cheip-input-trace.so` v3 +
   `start-cheip.sh` con `LD_PRELOAD` y **SLINT_SCALE_FACTOR=2**).
@@ -115,3 +115,18 @@ Ademas: "hoy vamos a parar ya por aqui" y pide documentar y subir todo lo lograd
 - Queda con boot E93 (Cheip OS) y cache E97 puestos. Para volver a Android:
   pasar a fastboot (Power + Vol -) y `fastboot flash boot` con el boot Android E72;
   el cache E97 se conserva hasta sobrescribirlo.
+
+## Logs recuperados (2026-12-28)
+
+- Se restauro solo el boot de Android E72 (sin tocar el cache), Android arranco
+  (sys.boot_completed=1), se monto cache en ro con root y se copio /var/log.
+- Archivos recuperados: e97-trace.log, tactil.raw (48000 B), dmesg,
+  resumen, hilos y snapshots. Copia local en work-e97/logs/ (datos/ esta
+  ignorado por git).
+- Traza: 224 eventos libinput, 215 xy, w=600 h=1000, x 16.5..595.0,
+  y 0.0..978.5; drm=0; sin hilo haptic.
+- Raw: X 81..1190, Y 27..1952, un solo slot (sin ABS_MT_SLOT).
+- La traza transformada es raw/2 (identidad): no habia inversion en libinput.
+  El rango completo llegaba a Slint; la causa de "se lee desde el lado USB-C"
+  es la orientacion fisica del panel tactil.
+- Con esto la hipotesis de E98 se confirmo: probar touchscreen-inverted-y.

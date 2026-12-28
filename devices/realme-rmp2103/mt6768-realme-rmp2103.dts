@@ -65,6 +65,16 @@
 		reg = <0 0x40000000 1 0>;
 	};
 
+	/* Riel LDO va09 de 900 mV, encendido desde el bootloader (stock). */
+	regulator-va09 {
+		compatible = "regulator-fixed";
+		regulator-name = "va09";
+		regulator-min-microvolt = <900000>;
+		regulator-max-microvolt = <900000>;
+		regulator-enable-ramp-delay = <264>;
+		regulator-boot-on;
+	};
+
 	/* LCD 1.8V (gpio_lcd_1v8 = GPIO107): enable del LDO externo. */
 	lcd_1v8: regulator-lcd-1v8 {
 		compatible = "regulator-fixed";
@@ -109,8 +119,6 @@
 		avdd-supply = <&lcd_vpos>;
 		avee-supply = <&lcd_vneg>;
 		pp1800-supply = <&lcd_1v8>;
-		/* SGM37604A en i2c7 0x36, HWEN = GPIO34. */
-		backlight = <&sgm_backlight>;
 
 		status = "okay";
 
@@ -155,6 +163,8 @@
 		firmware-name = "FW_HX83102E_TXD.bin";
 		touchscreen-size-x = <1200>;
 		touchscreen-size-y = <2000>;
+		touchscreen-inverted-y;
+		touchscreen-inverted-x;
 		status = "okay";
 	};
 };

@@ -1610,7 +1610,7 @@ Pendiente:
 
 
 
-## E71-E97 (27-28 dic 2026): Cheip OS carga en la tablet
+## E71-E99 (27-28 dic 2026): Cheip OS carga en la tablet
 
 Detalle completo en `reportes/` (un informe por experimento; los datos crudos
 estan en `datos/`, fuera de git). Resumen:
@@ -1644,6 +1644,8 @@ estan en `datos/`, fuera de git). Resumen:
 | E95 | 27-dic | Traza LD_PRELOAD v1 de libinput | 1 contexto (fd=21, seat0 rc=0), dispatch rc=0; llegan Touch reales (DOWN 57, UP 55, MOTION 323, FRAME 421) | - |
 | E96 | 27-dic | Traza v2 de x/y_transformed + `SLINT_SCALE_FACTOR=2` | w=600 h=1000 siempre; x 184.5..587.5, y 11.0..996.0; HUD sale con teclas (keys.rs, evdev); el usuario ve la interfaz bien ajustada; tactil sin ir | si (escala 2) |
 | E97 | 27/28-dic | Traza v3 (reloj ms, ioctl DRM, hilos, snapshots) + escala 2; logs NO extraidos | Cheip OS carga; el menu de reiniciar/apagar se cierra tocando -> el toque llega a Slint; la lectura del tactil empieza por el lado USB-C (abajo) y el otro extremo no responde. Hipotesis: eje Y invertido (`touchscreen-inverted-y`) | instrumentacion |
+| E98 | 28-dic | Logs E97 recuperados; DTS sincronizado (sin backlight SGM, con regulator-va09) + `touchscreen-inverted-y` | E97: 224 ev/215 xy, identidad raw/2. E98: pantalla negra por DTS viejo. E98b: se ve Cheip OS; tactil "algo" pero destinos falsos (X 17..1165, Y 158..1979, 35 toques) | si (DTS sincronizado) |
+| E99 | 28-dic | `touchscreen-inverted-x` + `touchscreen-inverted-y` en el nodo tactil | Usuario: "el tactil ahora mejoro bastante diria que ya funciona muy bien"; lag, sin wifi ni BT. Logs: 137 ev/82 xy, 53 toques, X 67..1180, Y 13..1989, gestos coherentes | si |
 
 ### E97: lo que falta del tactil
 
@@ -1660,3 +1662,37 @@ estan en `datos/`, fuera de git). Resumen:
   `touchscreen-inverted-y` (o `inverted-x` / `swapped-x-y` si no).
 - La tablet queda con boot E93 y cache E97 (Cheip OS); Android sin restaurar.
 
+### E98: sincronizar el DTS y probar inverted-y
+
+- E97 recuperado (solo boot Android, cache intacto): 224 eventos libinput,
+  215 xy, w=600 h=1000, x 16.5..595.0, y 0.0..978.5; raw X 81..1190,
+  Y 27..1952; la traza transformada es raw/2 (identidad), drm=0.
+- Primer E98: pantalla negra. El DTS del repo tenia
+  `backlight = <&sgm_backlight>` en `panel@0` y le faltaba
+  `regulator-va09` (estado de E84/E92 en el arbol de kernel). Se sincronizo
+  el DTS y el patch 0007 con el estado probado y se dejo
+  `touchscreen-inverted-y`.
+- E98b: el DTB difiere del E92 solo en `touchscreen-inverted-y`. Pantalla OK.
+  Tactil: "funciona algo... muy mal, falsos positivos, y le das a un lugar y
+  se abre algo que no corresponde". Logs: 68 ev/40 xy, raw 65536 B, 35 toques,
+  X 17..1165, Y 158..1979. La pantalla negra posterior era suspension.
+- Hallazgo: `compile-dts.sh` copia el DTS del repo sobre el arbol; si no esta
+  sincronizado, el DTB cambia y la pantalla puede quedar negra.
+
+### E99: inverted-x + inverted-y, tactil funcional
+
+- Cambio unico: `touchscreen-inverted-x;` anadido tras
+  `touchscreen-inverted-y;` en DTS y patch 0007. DTB E98b->E99: una linea.
+- Boot E99 sha256 ac4e20cd...; cache E99 sha256 3e215f03... (bucle 110 s,
+  dd count=8000, traza en /var/log/e97-trace.log porque la libreria lo
+  hardcodea).
+- Usuario: "el tactil ahora mejoro bastante diria que ya funciona muy bien, lo
+  que si noto es el sistema muy lageado, wifi no va, bluethooth tampoco".
+- Logs: shell pid 643 a t=8.12, fin t=121.12; 137 ev/82 xy; raw 98304 B,
+  53 toques, X 67..1180, Y 13..1989, sin ABS_MT_SLOT; gestos coherentes por
+  toda la pantalla; hilo haptic a partir de ~t=65.8 s.
+- El lag encaja con la instrumentacion (LD_PRELOAD + dd raw + sync); Wi-Fi y
+  Bluetooth siguen sin driver mainline (MT6631).
+- Android restaurado despues (boot E72, boot_completed=1 a los 31 s); cache
+  con rootfs E99.
+- Siguiente (E100): prueba limpia sin instrumentacion para confirmar el lag.
