@@ -9,7 +9,7 @@
 |---|---|---|---|---|
 | SoC/PMIC | MT6768/MT8786, MT6358 (mt6358_gauge, mt6358_snd) | mt6768.dtsi + mt6358.dtsi, REGULATOR_MT6358=y, fuel gauge | OK base (E1-E27 consola/USB) | - |
 | eMMC | msdc0 | mmc0 en DTS | OK (arranca) | - |
-| USB gadget/red | usb0@11200000 (172.16.42.x en Alpine E68-E70) | USB_MTU3 + PHY_MTK_TPHY | OK (consola USB) | Verificar SSH/172.16.42.1 en build pmOS (Agente A) |
+| USB gadget/red | usb0@11200000 (172.16.42.x en Alpine E68-E70) | USB_MTU3 + PHY_MTK_TPHY | OK (consola USB) | Verificar SSH/172.16.42.1 en build pmOS (@vicentolabs) |
 | Panel DSI | hx,hx83102 en odm/panel@2, GPIO45 rst, 1200x2000, disp_* + dsi0@14014000 | realme,rmp2103-hx83 (0004), GPIO45, avdd/avee/pp1800 | PARCIAL: probe/init sin luz confirmada en Alpine (E57+) | E72: alinear bias (1v8->+->- 10ms) + no afirmar pantalla hasta verla |
 | Backlight | mediatek,sgm_bl 7-0036 (sgm_bl), GPIO34, writes 0x10=1f 0x11=25, max2047 | sgmicro,sgm37604a sin probe-init, 0x11=05, max4095 (0005) | BLOQUEADO: no-ACK bit en Alpine E68-E70; en Android brillo 2047 OK | E72a solo DTS/driver: 0x11=25, max2047. E72b si sigue sin ACK: buscar VIN/riel (ver informe e71) |
 | Bias panel +/- | mediatek,i2c_lcd_bias 7-003e (ocp2138), GPIO33/35, reg0/reg1=0x14 (5.5V) | orient-chip,ocp2138/ti,tps65132 0x3e, vin-supply=vio28, DTS pide 6.0V | PARCIAL: responde en Alpine (0x01=0x14) | Revisar 5.5V vs 6.0V en E72 (no mezclar con backlight en el mismo experimento) |
@@ -35,7 +35,7 @@
 - Config: DRM_PANEL_HIMAX_HX83102=y, BACKLIGHT_SGM37604A=y, TOUCHSCREEN_HIMAX_HX83102E=y, I2C/SPI MT65XX=y, MT6358=y.
 - Ultimo experimento sano: E70 (2026-12-20) sin luz de fondo y con SGM sin ACK en Alpine; Android restaurado Magisk 31.1.
 - Tactil E28 cargo en Alpine (driver+FW). Red USB/consola OK desde E27.
-- Ojo: kernel/README y README de device aun dicen Goodix GT9886 (desactualizado, es Himax HX83102E SPI2). Corregir en docs (Agente A/Docs).
+- Ojo: kernel/README y README de device aun dicen Goodix GT9886 (desactualizado, es Himax HX83102E SPI2). Corregir en docs (@vicentolabs/Docs).
 
 ## Sobre morluto/rea (revisado 2026-12-27)
 - Repo publico "Reverse engineer anything" (HEAD 83fc6f40a2df018d1393c2c26f40068a86299f79, pushed 2026-12-27). Es una herramienta/agentes de RE generico (12242+ entradas, skills .agents/skills/*, tests Ghidra/BinaryNinja, fixtures devicetree).
@@ -46,7 +46,7 @@
 ## Orden recomendado de experimentos (un cambio por arranque, con permiso para flashear)
 1. E72-pantalla: driver SGM 0x11=0x25 + max2047 + probe-init como stock; probar ACK por bit-bang/nativo. Sin tocar bias de voltaje aun.
 2. E73-pantalla: si hay ACK, secuencia bias 1v8->+->- con 10ms + OCP 5.5V (0x14). Confirmar luz con el usuario mirando la tablet (no afirmar sin ver).
-3. E74-tactil: empaquetar FW_HX83102E_TXD.bin en la imagen pmOS (Agente A) y probar eventos con dedos.
+3. E74-tactil: empaquetar FW_HX83102E_TXD.bin en la imagen pmOS (@vicentolabs) y probar eventos con dedos.
 4. Despues: cargador SGM41510 (portar de stock), PD WT6670F, audio aw881xx, hall/SAR. WiFi/BT/camara al final.
 
 ## Reglas cumplidas en esta sesion

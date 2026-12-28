@@ -1,7 +1,7 @@
 # E84 pantalla/backlight: DCS 0x51 del panel (como Android) -> imagen y control de brillo OK
 
 - Fecha: 2026-12-27
-- Agente B. Frente pantalla/backlight. Un solo cambio logico respecto a E76/E82/E83:
+- @vicentolabs. Frente pantalla/backlight. Un solo cambio logico respecto a E76/E82/E83:
   activar la backlight DCS del panel (ruta stock) y desligar el panel del SGM.
 
 ## Cambio (REA Android -> port)

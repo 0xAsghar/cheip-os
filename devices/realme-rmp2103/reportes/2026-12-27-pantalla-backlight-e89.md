@@ -1,7 +1,7 @@
 # E89 pantalla: 2 ciclos blank=4 -> leer apagado -> blank=0; fix confirmado, commit no se cuelga
 
 - Fecha: 2026-12-27
-- Agente B. Kernel = E88 (fix `prepared`/`last_brightness`) + instrumentación
+- @vicentolabs. Kernel = E88 (fix `prepared`/`last_brightness`) + instrumentación
   temporal `dev_info` (`disable: fin rc`, `unprepare: apagando gpios/reguladores`,
   `prepare: ok`). Image 58f65ca4..., boot 07270e72..., cache 17b53877..., DTB
   7641ab7f.

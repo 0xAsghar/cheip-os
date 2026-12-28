@@ -1,7 +1,7 @@
 # E86 pantalla: apagado stock 0x28/50ms/0x10/120ms; el reencendido falla (DCS NOP timeout -62)
 
 - Fecha: 2026-12-27
-- Agente B. Un solo cambio respecto a E85: en `hx83102_disable`, solo para
+- @vicentolabs. Un solo cambio respecto a E85: en `hx83102_disable`, solo para
   rmp2103 (`stock_sequence`), retardo de 50 ms entre 0x28 y 0x10 y 120 ms tras
   0x10 (y aviso dev_info). Prueba: `fb0/blank` 4 -> 0.
 

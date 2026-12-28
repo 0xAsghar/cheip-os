@@ -1,6 +1,6 @@
 # E73 pantalla/backlight: HWEN alto antes de probe-init, sigue sin ACK por bit-bang
 - Fecha: 2026-12-27
-- Agente B. Un cambio por experimento respecto a E72: solo HWEN en probe.
+- @vicentolabs. Un cambio por experimento respecto a E72: solo HWEN en probe.
 - No se afirma luz: el usuario no confirmo ver luz en pantalla con E73 en esta sesion.
 
 ## Cambio aplicado (arbol local ~/mt6768, sin commitear en repo)
@@ -44,7 +44,7 @@
   lo que apaga/vuelve a encender HWEN; el NOACK final por bit-bang es tras esa secuencia, no justo tras probe.
   Para aislar probe, un futuro arranque deberia escanear SIN tocar brillo antes.
 
-## Siguiente experimento propuesto (E74, un cambio, a decidir con Agente A)
+## Siguiente experimento propuesto (E74, un cambio, a decidir con @vicentolabs)
 - Opcion A (secuencia): en el panel (no en el backlight), replicar orden stock:
   GPIO107 (1v8) -> GPIO33 (+) -> GPIO35 (-) con 10ms entre bias, OCP reg0/reg1=0x14 (5.5V),
   reset GPIO45, y solo al final HWEN alto + escrituras SGM. Sin tocar voltajes del DTS en el mismo paso.

@@ -1,7 +1,7 @@
 # E94 - diagnostico tactil en cheip-shell: libinput SI abre event1; el fallo esta mas arriba
 
 - Fecha: 2026-12-27
-- Agente: B (pantalla/backlight/tactil), para Agente A
+- Autor: @vicentolabs (pantalla/backlight/tactil)
 - Datos: `cheip-os/devices/realme-rmp2103/datos/2026-12-27-e94/`
 - Montaje: boot E93 (`eb80d1b8...`) + cache E94 (`259c4324...` = cache-e75 limpio + `/etc/cheip-conn.sh` E94).
   Solo diagnostico, sin cambios funcionales. Android restaurado (`boot_completed=1`).

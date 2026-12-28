@@ -1,7 +1,7 @@
 # E85 pantalla/backlight: LUT exponencial stock (max normal 3604) verificada
 
 - Fecha: 2026-12-27
-- Agente B. Un solo cambio respecto a E84: aplicar en la backlight DCS la misma
+- @vicentolabs. Un solo cambio respecto a E84: aplicar en la backlight DCS la misma
   LUT exponencial que Android para niveles por debajo del max normal (3604).
 
 ## REA Android en caliente (2026-12-27, solo lectura)

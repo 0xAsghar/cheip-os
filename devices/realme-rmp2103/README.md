@@ -1,10 +1,10 @@
 # realme Pad (RMP2103)
 
-I have Cheip OS running on my realme Pad RMP2103. The shell starts, the screen
-lights up, brightness works and the hardware keys work. Touch does not work in
-the interface yet: the driver reads my finger and libinput delivers the events,
-but the coordinates arrive flipped. Everything under `works` in `device.json`
-is something I saw on this tablet. Everything else stays in `missing`.
+Cheip OS runs on my realme Pad RMP2103. The shell starts, the panel lights up,
+brightness and the hardware keys work. Touch is not usable yet: the driver
+reads my finger and libinput delivers the events, but the coordinates arrive
+flipped. Anything listed in `works` in `device.json` is something I saw on
+this tablet; everything else is in `missing`.
 
 ## The tablet
 
@@ -25,74 +25,71 @@ is something I saw on this tablet. Everything else stays in `missing`.
 | Stock | Android 11, build `RMP2103_11_A.18`, kernel 4.14.186 |
 | Bootloader | Unlocked (verified boot orange), rooted with Magisk v31.1 on a patched `boot` |
 
-I read these values from the tablet itself with root and adb, not from a spec
-sheet.
+I read these values from the tablet with root and adb.
 
 ## What works
 
-- **Boot**: mainline kernel 7.4.0-rc6-next boots from the `boot` partition. lk
-  starts it directly, there is no lk2nd. The boot image is `boot.img`; the board
-  DTB and the patches in `kernel/` are inside it.
-- **Display**: panel Himax HX83 at 1200 x 2000, 60 Hz.
-- **Backlight**: brightness goes through the panel DCS commands 0x51 and 0x52
-  with the stock exponential LUT (max normal 3604). Off and on follow the stock
-  Android 11 deep sleep sequences; I ran the cycle twice and both went clean.
-- **Cheip OS shell**: cheip-shell 0.6.42 on an Alpine 3.25 aarch64 rootfs in the
-  `cache` partition (400 MB, ext4), with `SLINT_BACKEND=linuxkms-software`,
-  `LIBSEAT_BACKEND=noop` and `SLINT_SCALE_FACTOR=2` (600 x 1000 logical pixels).
-  I looked at the menu on the tablet with scale 2 and it fits well.
+- **Boot**: mainline kernel 7.4.0-rc6-next starts from the `boot` partition.
+  lk boots it directly, without lk2nd. The boot image is `boot.img`, with the
+  board DTB and the patches in `kernel/` inside.
+- **Display**: Himax HX83 panel at 1200 x 2000, 60 Hz.
+- **Backlight**: brightness uses panel DCS commands 0x51 and 0x52 with the
+  stock exponential LUT (max normal 3604). Off and on follow the stock Android
+  11 deep sleep sequences; two off/on cycles ran clean.
+- **Cheip OS shell**: cheip-shell 0.6.42 on an Alpine 3.25 aarch64 rootfs in
+  the `cache` partition (400 MB, ext4), with
+  `SLINT_BACKEND=linuxkms-software`, `LIBSEAT_BACKEND=noop` and
+  `SLINT_SCALE_FACTOR=2` (600 x 1000 logical pixels). The menu fits well at
+  scale 2.
 - **Hardware keys**: Volume + and Volume - show the volume HUD. Holding Power
   for 600 ms opens the power menu (Power off, Restart, Lock, Screenshot).
 - **Touch input path**: the driver loads `FW_HX83102E_TXD.bin` and enables
-  sensing. libinput opens the device and receives real Touch DOWN, UP and MOTION
+  sensing. libinput opens the device and receives Touch DOWN, UP and MOTION
   events at 600 x 1000. A tap closes the full-screen power menu scrim, so Touch
-  reaches Slint and runs its callbacks. The mapping is still wrong: the touch is
-  read starting at the USB-C edge and the far end does nothing. Because of that
-  touch stays in `missing`.
+  reaches Slint and runs its callbacks. The mapping is wrong: the touch reads
+  from the USB-C edge and the far end does nothing, so touch stays in
+  `missing`.
 
 ## What I tried
 
-The full log is in `experimentos.md` (E1 to E97) and the per experiment reports
-for E71 to E97 are in `reportes/`. `progreso.md` has a short summary of what I
-tried, what happened, what failed and what is left.
+`experimentos.md` has the full log (E1 to E97), `reportes/` has the reports
+for E71 to E97, and `progreso.md` summarizes each phase, what failed and what
+is left.
 
 - Boot bring-up (E1 to E36): lk checks the boot header and applies the dtbo
-  overlays, so the DTS needed the symbols and reserved memory that lk expects. I
-  removed the ramoops conflict, got the USB serial gadget, the eMMC, pstore logs
-  in `expdb`, DSI and OVL, and then the panel and backlight.
+  overlays, so the DTS needs the symbols and reserved memory lk expects. After
+  removing the ramoops conflict I got the USB serial gadget, the eMMC, pstore
+  logs in `expdb`, DSI and OVL, then the panel and backlight.
 - Display and backlight (E71 to E92): the stock firmware sets brightness through
-  the panel DCS 0x51. The SGM37604A never answered on I2C, so I dropped it and
-  used the panel backlight instead. Off/on follows the stock deep sleep
-  sequences.
+  panel DCS 0x51. The SGM37604A never answered on I2C, so I dropped it and used
+  the panel backlight. Off and on follow the stock deep sleep sequences.
 - Touch (E78 to E97): I wrote the Himax HX83102E driver, put its firmware in the
   initramfs, traced libinput with an LD_PRELOAD library and measured the
-  transformed coordinates. E97 showed that a tap reaches Slint through the
-  power menu scrim. The E97 logs stayed in the tablet cache and I have not
-  extracted them yet.
+  transformed coordinates. In E97 a tap reached Slint through the power menu
+  scrim. The E97 logs are still in the tablet cache.
 - Next (E98): recover those logs (restore only Android boot, read the cache),
-  run a controlled orientation test, and try `touchscreen-inverted-y` in the
-  touch node of the DTS. If that is not it, try `touchscreen-inverted-x` or
-  `touchscreen-swapped-x-y`. The driver uses `touchscreen_report_pos()`, which
-  already honours those properties.
+  run a controlled orientation test and try `touchscreen-inverted-y` in the
+  touch node of the DTS. If that does not fix it, try
+  `touchscreen-inverted-x` or `touchscreen-swapped-x-y`. The driver calls
+  `touchscreen_report_pos()`, which already honours those properties.
 
 ## Install
 
-These are the steps I ran on my tablet. Back up first. They replace the contents
-of `boot` and `cache`; if you lose the stock images you lose the way back to
-Android. I keep my stock `boot.img` and `cache.img` from before the tests.
+These are the steps I ran on my tablet. Back up first: they overwrite `boot`
+and `cache`, and without the stock images there is no way back to Android. I
+keep my stock `boot.img` and `cache.img` from before the tests.
 
-1. Unlock the bootloader and keep a copy of the stock `boot` and `cache`
-   images somewhere safe.
+1. Unlock the bootloader and save the stock `boot` and `cache` images
+   somewhere safe.
 2. `adb reboot bootloader`
 3. `fastboot flash boot boot.img`
-   The boot image for this port is called `boot.img`.
 4. `fastboot flash cache cache.img`
    In my tests this was a 400 MB ext4 image with the Alpine/Cheip aarch64 rootfs
    and cheip-shell, built locally. The cloud "Port images" workflow does not
    build the aarch64 Cheip packages yet.
 5. `fastboot reboot`
 
-To go back to Android, flash the stock boot and cache images again:
+To go back to Android, flash the stock images again:
 
 ```sh
 fastboot flash boot stock-boot.img
@@ -102,18 +99,17 @@ fastboot reboot
 
 The userdata install in `install.json` (`fastboot flash userdata
 realme-rmp2103.img`) has not been tested end to end. I keep it there as the
-standard install for later. This model has no lk2nd: the realme lk starts the
-kernel from `boot` directly.
+standard install for later.
 
 ## Kernel
 
 The kernel is mainline 7.4.0-rc6 from mt6768-mainline/linux, pinned to commit
 `3691632d783d102dda1b201378ad84b2cc276d45`. The tarball of that commit has
 sha512 `b741a3ff56b45f6f818be7f0cacab50f20dd3ffe637d6392731094dab06b212173dad337a65d11100b318df564b014deca024327fc5e9a43c6cbc037f74dad54`.
-`build.sh` fetches that exact commit, checks the sha512 before building, adds
-the seven patches in `kernel/` and the config in
-`kernel/config-realme-rmp2103.aarch64`. The same hash is written in
-`kernel/README.md` and in the APKBUILD.
+`build.sh` fetches that commit, checks the sha512 before building, adds the
+seven patches in `kernel/` and the config in
+`kernel/config-realme-rmp2103.aarch64`. The hash is also in `kernel/README.md`
+and in the APKBUILD.
 
 ## Layout
 

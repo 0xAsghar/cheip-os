@@ -1,7 +1,7 @@
 # E95 - traza libinput en cheip-shell: libinput SI entrega los toques (tipos 500/501/502/504)
 
 - Fecha: 2026-12-27
-- Agente: B, para Agente A
+- Autor: @vicentolabs
 - Datos: `cheip-os/devices/realme-rmp2103/datos/2026-12-27-e95/`
 - Montaje: boot E93 (`eb80d1b8...`) + cache E95 (`09f534c7...` = cache-e75 limpio +
   `/etc/cheip-conn.sh` E95 + `/usr/lib/cheip-input-trace.so` + `start-cheip.sh` con `LD_PRELOAD`).

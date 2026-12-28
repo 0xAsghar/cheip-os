@@ -1,7 +1,7 @@
 # E90 pantalla: el `prepare` espontáneo es el poll de conectores DRM (output_poll_execute) a los ~11.9 s de arranque
 
 - Fecha: 2026-12-27
-- Agente B. Kernel = E88 + `dump_stack()` temporal en `hx83102_prepare`.
+- @vicentolabs. Kernel = E88 + `dump_stack()` temporal en `hx83102_prepare`.
   Image dda6111b..., boot 032823b0..., cache 494a8bf8..., DTB 7641ab7f.
 - Script: ciclo 1 blank=4 y espera de 10 s vigilando gpios/blank cada segundo
   + dmesg a los 2/5/8/10 s; después lectura apagada, blank=0, lectura; luego

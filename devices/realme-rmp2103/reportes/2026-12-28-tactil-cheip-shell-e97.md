@@ -1,7 +1,7 @@
 # E97 - traza con reloj + DRM + hilos: un toque cierra el menu de apagado; el tactil se lee desde el lado USB-C
 
 - Fecha: 2026-12-27 (lanzado de noche) / 2026-12-28 (respuesta del usuario y cierre)
-- Agente: B (pantalla/backlight/tactil), para Agente A
+- Autor: @vicentolabs (pantalla/backlight/tactil)
 - Datos: **no extraidos**. La tablet quedo arrancada en Cheip OS; sin fastboot ni adb.
 - Montaje: boot E93 (`eb80d1b8...`) + cache E97 (`9975c30a...` = cache-e75 limpio
   + `/etc/cheip-conn.sh` E97 + `/usr/lib/cheip-input-trace.so` v3 +

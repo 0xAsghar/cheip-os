@@ -1,7 +1,7 @@
 # E88 pantalla: fix `prepared`/cache de brillo en el driver (ciclo 1 OK; ciclo 2 anómalo)
 
 - Fecha: 2026-12-27
-- Agente B. Kernel con fix E88: Image e50cf3fd1442e13e..., boot
+- @vicentolabs. Kernel con fix E88: Image e50cf3fd1442e13e..., boot
   02f1e6c0dca0bee4..., cache e429eb308c4916a5..., DTB 7641ab7f... (mismo
   que E84).
 - Cambio (panel-himax-hx83102.c): campos `bool prepared` y `u16 last_brightness`;

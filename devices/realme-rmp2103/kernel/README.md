@@ -1,8 +1,9 @@
 # Kernel for the realme Pad RMP2103
 
-The port uses mainline Linux 7.4.0-rc6 from mt6768-mainline/linux, pinned to
-one commit. `build.sh` fetches that commit, checks the sha512 below, adds the
-patches in this folder and the config, then builds `linux-realme-rmp2103`.
+The port builds mainline Linux 7.4.0-rc6 from mt6768-mainline/linux at one
+pinned commit. `build.sh` fetches that commit, checks its sha512 against the
+value in the APKBUILD, adds the patches in this folder and the config, then
+builds `linux-realme-rmp2103`.
 
 - Repository: https://github.com/mt6768-mainline/linux
 - Commit: `3691632d783d102dda1b201378ad84b2cc276d45` (branch `cleanup`, 7.4.0-rc6)
@@ -11,11 +12,10 @@ patches in this folder and the config, then builds `linux-realme-rmp2103`.
 - Config: `config-realme-rmp2103.aarch64` (arm64 defconfig plus the options in `config-additions`)
 - Boot image: `boot.img`
 
-`build.sh` downloads the same bytes GitHub serves with
-`git fetch --depth 1` and `git archive --format=tar --prefix=linux-<commit>/ FETCH_HEAD | gzip -cn`,
-which gives the same file byte for byte. It then compares `sha512sum` of the
-tarball with the value in `pmaports/linux-realme-rmp2103/APKBUILD` and stops
-if they differ. The sha512 above is the same value.
+`build.sh` fetches the commit with `git fetch --depth 1` and packs it with
+`git archive --format=tar --prefix=linux-<commit>/ FETCH_HEAD | gzip -cn`,
+the same bytes GitHub serves. It stops if the sha512 differs from the APKBUILD
+value, and it removes and fetches again a cached tarball with the wrong hash.
 
 Patches in this folder, applied in order:
 
@@ -25,13 +25,13 @@ Patches in this folder, applied in order:
 | `0002-fs-pstore-zone-flush-buffered-log-after-recovery.patch` | Flush dirty pstore zones after recovery |
 | `0003-soc-mediatek-mtk-dvfsrc-continue-when-smc-init-fails.patch` | Let mtk-dvfsrc continue when the SMC init returns -1 |
 | `0004-drm-panel-himax-hx83102-add-realme-rmp2103-hx83.patch` | Panel entry for the Himax HX83 on this tablet |
-| `0005-backlight-add-sgm37604a-driver.patch` | SGM37604A backlight driver (kept from the experiments; the working backlight is the panel DCS one, see README) |
+| `0005-backlight-add-sgm37604a-driver.patch` | SGM37604A backlight driver from the experiments; the working backlight is the panel DCS one, see README |
 | `0006-input-touchscreen-himax-hx83102e.patch` | Himax HX83102E touchscreen driver on SPI2 |
 | `0007-arm64-dts-mediatek-add-realme-rmp2103.patch` | Board DTS for the realme Pad RMP2103 |
 
 The stock tree is Android 11, kernel 4.14.186. Realme's `ro.boot.hardware` says
-`mt8786` and `ro.board.platform` says `mt6768`: same family, the mainline work
-follows `mt6768`.
+`mt8786` and `ro.board.platform` says `mt6768`, so the mainline work follows
+`mt6768`.
 
 Rules from `docs/PORTING.md`:
 
@@ -40,8 +40,8 @@ Rules from `docs/PORTING.md`:
 - A driver that can crash the boot goes behind a module parameter, off by default.
 - No vendor blobs in git.
 
-The rest of this file is the bring-up history from 2026-12-14. The tablet now
-boots Cheip OS with these patches; the current state is in `../README.md`.
+The rest of this file is the bring-up history from 2026-12-14. The tablet boots
+Cheip OS with these patches now; see `../README.md` for the current state.
 
 ## Bring-up build of 2026-12-14: Image, DTB and boot image
 

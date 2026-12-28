@@ -1,6 +1,6 @@
 # E71 (investigacion, sin flashear) - pantalla/backlight: secuencia stock vs mainline
 - Fecha: 2026-12-27
-- Agente: B (pantalla/backlight, tactil)
+- Autor: @vicentolabs (pantalla/backlight, tactil)
 - Cambio: ninguno en el repo ni en la tablet. Solo lectura y clon sparse del kernel Android.
 - Tablet: NO detectada hoy (adb devices vacio). No se toco nada.
 
@@ -13,7 +13,6 @@
   - drivers/video/backlight/leds_sgm37604a.c sha256 4aa29d7cebfecdd38c7813a3c06ee903c634753bbde3c6fa20f7b56a1c3e9beb
   - drivers/misc/mediatek/lcm/hx83_hdp_dsi_vdo_txd/hx83_hdp_dsi_vdo_txd.c sha256 6a1b4e1caf8ba6982ac6af5d7c39b153e5916fd4612d12919885f974ac043b7c
 - DTS de fabrica local: tablets cheip OS/realme Pad RMP2103/dts/fabrica.dts (fragment@2 panel@2, fragment@6/28 sgm_bl@36)
-- Memoria Cognee buscada 2026-12-27 (sesion agente-b): SGM37604A backlight pantalla; Himax HX83102E tactil SPI2. Confirma E57-E70 y E24-E28.
 
 ## Secuencia stock (Android 11, kernel Realme)
 1. lcm_init_power(): lcm_bias_enable() = GPIO107 (lcd_1v8) alto 10ms, GPIO33 (bias+) alto 10ms, GPIO35 (bias-) alto 10ms; OCP2138 0x3e: reg0=0x14, reg1=0x14 (comentario stock: +/-5.5V).
@@ -49,4 +48,4 @@
 
 ## Siguiente paso (una cosa por experimento)
 - E71 solo-lectura en Android vivo (cuando este conectada): regulator_summary, /sys/bus/i2c/devices/7-0036, lectura 0x10/0x11/0x19/0x1a/0x1f con i2cget, estado GPIO34, /proc/interrupts. Comparar con E69 Alpine. Sin escribir en la tablet.
-- Si aparece un riel sin consumidor: propuesta para Agente A = vin-supply en backlight@36 (o boot-on/always-on), 0x11=0x25 y max 2047 en 0005. No edito el repo.
+- Si aparece un riel sin consumidor: propuesta para @vicentolabs = vin-supply en backlight@36 (o boot-on/always-on), 0x11=0x25 y max 2047 en 0005. No edito el repo.

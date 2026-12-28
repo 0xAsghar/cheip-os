@@ -1,7 +1,7 @@
 # E77 (solo lectura, sin flashear): el bias a 5.5 V NO es el cambio correcto
 
 - Fecha: 2026-12-27
-- Agente B. Este experimento se detuvo antes de compilar/flashear,
+- @vicentolabs. Este experimento se detuvo antes de compilar/flashear,
   al comprobar el mapeo tension-selector. Sin cambio de imagen.
 
 ## Comprobacion

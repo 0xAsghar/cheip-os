@@ -1,7 +1,7 @@
 # E82 pantalla/backlight: debugfs montado. HWEN (GPIO34) es salida alta real; panel preparado; SGM no ACK
 
 - Fecha: 2026-12-27
-- Agente B. Frente pantalla/backlight. Solo lectura (no se toco brillo ni HWEN manual).
+- @vicentolabs. Frente pantalla/backlight. Solo lectura (no se toco brillo ni HWEN manual).
 - No se afirma luz de pantalla.
 
 ## Cambio respecto a E75/E76

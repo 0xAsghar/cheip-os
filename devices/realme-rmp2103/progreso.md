@@ -1,7 +1,7 @@
 # Progreso del port: realme Pad RMP2103
 
-Resumen corto de lo que he intentado, lo que paso, lo que fallo y lo que queda.
-El detalle esta en `experimentos.md` (E1..E97) y en `reportes/` (un informe por
+Que he intentado en cada fase, que paso, que fallo y que queda. El detalle
+esta en `experimentos.md` (E1..E97) y en `reportes/` (un informe por
 experimento desde E71). Las fotos estan en `evidencias/`.
 
 ## Fases
@@ -15,7 +15,7 @@ experimento desde E71). Las fotos estan en `evidencias/`.
 | Watchdog y rootfs | E33..E36 | Evitar el reinicio a los 31 s y arrancar desde `cache` | El watchdog se apaga con `WDIOS_DISABLECARD` y borrando el bit 16 de `MTK_WDT_REQ_MODE`. El init hace `switch_root` al rootfs ext4 de `cache` | Hecho |
 | Tarjeta y otros | E37..E70 | Wi-Fi, Bluetooth, audio, carga, USB, I2C del SGM | El SGM37604A no contesta en I2C (varios buses, bit-bang, OCP, riel). La pantalla sigue negra porque el brillo no era por ahi. Wi-Fi/BT no tienen driver | Sin avance firme; se deja el SGM |
 | Luz | E71..E92 | Secuencia de encendido del panel y brillo | Android 11 usa el brillo DCS del panel (0x51/0x52), no el SGM. Se anade LUT exponencial stock (max normal 3604) y las secuencias de deep sleep stock. Dos ciclos apagado/encendido limpios y la pantalla se ve | Hecho |
-| Cheip OS | E93..E97 | cheip-shell 0.6.42 sobre rootfs Alpine/Cheip aarch64 en `cache` | La shell arranca, pinta a 1200x2000 y el usuario confirma que la escala 2 se ve bien. Teclas Volume y Power funcionan por evdev. El tactil recibe toques por libinput y el toque cierra el velo del menu de apagado (llega a Slint), pero la lectura empieza por el lado USB-C y el otro extremo no responde | Cheip OS carga; tactil mal orientado |
+| Cheip OS | E93..E97 | cheip-shell 0.6.42 sobre rootfs Alpine/Cheip aarch64 en `cache` | La shell arranca, pinta a 1200x2000 y la escala 2 se ve bien. Teclas Volume y Power funcionan por evdev. El tactil recibe toques por libinput y el toque cierra el velo del menu de apagado (llega a Slint), pero la lectura empieza por el lado USB-C y el otro extremo no responde | Cheip OS carga; tactil mal orientado |
 
 ## Que fallo y por que
 

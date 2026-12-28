@@ -1,7 +1,7 @@
 # E92 pantalla: reanudación con tiempos stock (0x11 -> 150 ms -> 0x29 -> 20 ms) + 2 ciclos deep sleep limpios
 
 - Fecha: 2026-12-27
-- Agente B. Cambio único: en `hx83102_prepare` (solo `stock_sequence`/rmp2103)
+- @vicentolabs. Cambio único: en `hx83102_prepare` (solo `stock_sequence`/rmp2103)
   tras la tabla init: 0x11 -> 150 ms (antes 120) -> 0x29 -> 20 ms; en
   `hx83102_enable`, el `msleep(130)` solo para paneles no stock (rmp2103 ya
   espera los 20 ms stock tras 0x29, igual que la tabla

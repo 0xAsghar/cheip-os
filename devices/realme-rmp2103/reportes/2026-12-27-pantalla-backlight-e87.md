@@ -1,7 +1,7 @@
 # E87 pantalla: blank=4 -> 0 OK sin leer actual_brightness con el panel apagado (causa confirmada)
 
 - Fecha: 2026-12-27
-- Agente B. Mismo kernel que E86 (boot 2ab2bb19), solo cambia el script: no
+- @vicentolabs. Mismo kernel que E86 (boot 2ab2bb19), solo cambia el script: no
   se lee `actual_brightness` con el panel apagado; los `echo` de blank van en
   background y se vuelca dmesg a cache en cada paso.
 

@@ -1,7 +1,7 @@
 # E83 pantalla/backlight: bit-bang real en estado preparado -> 0x36 NOACK con HWEN alto
 
 - Fecha: 2026-12-27
-- Agente B. Frente pantalla/backlight. No se toco brillo ni HWEN. No se afirma luz.
+- @vicentolabs. Frente pantalla/backlight. No se toco brillo ni HWEN. No se afirma luz.
 
 ## Cambio respecto a E82
 - Mismo boot E76 (kernel #23, DTB E74) + cache E83 (base E75). Un solo cambio: en vez de la

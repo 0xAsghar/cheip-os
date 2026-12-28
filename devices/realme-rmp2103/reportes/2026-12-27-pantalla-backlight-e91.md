@@ -1,7 +1,7 @@
 # E91 pantalla: apagado stock deep sleep (sin gesto) 0x28/40ms/0x10/70ms/0xB9/0xB1/10ms
 
 - Fecha: 2026-12-27
-- Agente B. Cambio único en `hx83102_disable` (solo `stock_sequence`/rmp2103):
+- @vicentolabs. Cambio único en `hx83102_disable` (solo `stock_sequence`/rmp2103):
   sustituye sleep_mode_in (0x28/50/0x10/120) por la secuencia deep sleep stock
   sin gesto: 0x28 -> 40 ms -> 0x10 -> 70 ms -> 0xB9 {0x83,0x10,0x2E} ->
   0xB1 {0x11} -> 10 ms. El resto de paneles sigue 0x28+0x10 -> 150 ms.

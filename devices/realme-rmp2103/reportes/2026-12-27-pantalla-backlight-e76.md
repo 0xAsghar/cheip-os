@@ -1,7 +1,7 @@
 # E76 secuencia stock del panel: el SGM sigue sin responder como chip vivo
 
 - Fecha: 2026-12-27
-- Agente B. Un cambio por experimento respecto a E75: solo la secuencia
+- @vicentolabs. Un cambio por experimento respecto a E75: solo la secuencia
   de prepare del panel hx83102, y solo para la desc rmp2103.
 - No se afirma luz: el usuario no confirmo ver luz en pantalla con E76.
 
@@ -85,7 +85,7 @@
   Aun asi, el SGM no responde ni tras probe con HWEN (E73) ni en
   limpio (E75/E76): la hipotesis fuerte pasa a ser fisica (VIN/HWEN).
 
-## Siguiente paso propuesto (E77, a decidir con Agente A)
+## Siguiente paso propuesto (E77, a decidir con @vicentolabs)
 
 - Fisico primero: medir con multimetro VIN del SGM y nivel de GPIO34
   en Android vivo (brillo encendido) contra Alpine. Es lo que falta

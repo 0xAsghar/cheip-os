@@ -1,7 +1,7 @@
 # E96 - traza x/y_transformed + escala 2: coordenadas correctas y UI bien ajustada, tactil sigue sin responder
 
 - Fecha: 2026-12-27
-- Agente: B, para Agente A
+- Autor: @vicentolabs
 - Datos: cheip-os/devices/realme-rmp2103/datos/2026-12-27-e96/
 - Montaje: boot E93 (eb80d1b8...) + cache E96 (de8810a4... = cache-e75 limpio +
   /etc/cheip-conn.sh E96 + /usr/lib/cheip-input-trace.so v2 + start-cheip.sh con

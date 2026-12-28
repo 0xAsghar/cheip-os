@@ -1,7 +1,7 @@
 # E75 arranque limpio: sin tocar brillo, el SGM sigue sin responder como chip vivo
 
 - Fecha: 2026-12-27
-- Agente B. Un cambio por experimento respecto a E74: solo el script de arranque.
+- @vicentolabs. Un cambio por experimento respecto a E74: solo el script de arranque.
   Sin cambio de kernel ni de DTS en este paso.
 - No se afirma luz: el usuario no confirmo ver luz en pantalla con E75.
 
@@ -75,7 +75,7 @@ E75 elimina ese factor: arranque limpio, sin tocar brillo/HWEN en absoluto.
   ACK_count alto NO vale como deteccion en mt65xx. Valen: lectura por
   registro comparada con PORV, control OCP, y bit-bang (0x36 NOACK).
 
-## Siguiente experimento propuesto (E76, un cambio, a decidir con Agente A)
+## Siguiente experimento propuesto (E76, un cambio, a decidir con @vicentolabs)
 
 - Replicar la secuencia stock en el panel mainline, sin tocar brillo en
   el script: GPIO107 (1V8) -> 10 ms -> GPIO33 ENP -> 10 ms -> GPIO35 ENN

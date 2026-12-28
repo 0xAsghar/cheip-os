@@ -1,6 +1,6 @@
 # E72 pantalla/backlight: alineado con stock, sin ACK todavia
 - Fecha: 2026-12-27
-- Agente B. Un cambio por experimento: solo valores del driver SGM37604A.
+- @vicentolabs. Un cambio por experimento: solo valores del driver SGM37604A.
 - No se afirma luz: el usuario no confirmo ver luz en pantalla con E72.
 
 ## Cambio aplicado (arbol local ~/mt6768, sin commitear en repo)

@@ -1,7 +1,7 @@
 # E93 - cheip-shell sobre rootfs real: pantalla y brillo OK, tactil sin reaccion
 
 - Fecha: 2026-12-27
-- Agente: B (pantalla/backlight/tactil), para Agente A
+- Autor: @vicentolabs (pantalla/backlight/tactil)
 - Datos: `cheip-os/devices/realme-rmp2103/datos/2026-12-27-e93/`
 
 ## Objetivo

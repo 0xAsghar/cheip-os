@@ -1,6 +1,6 @@
 # E74 pantalla/backlight: va09 boot-on presente, sigue sin ACK
 - Fecha: 2026-12-27
-- Agente B. Un cambio por experimento respecto a E73: solo el riel va09 en DTS.
+- @vicentolabs. Un cambio por experimento respecto a E73: solo el riel va09 en DTS.
 - No se afirma luz: el usuario no confirmo ver luz en pantalla con E74.
 
 ## Cambio aplicado (arbol local ~/mt6768, sin commitear en repo)
@@ -45,7 +45,7 @@
 - OjO: el diagnostico actual fuerza brillo 0->2047 varias veces antes del bb-scan final.
   El NOACK final sigue siendo tras esa secuencia, no justo tras probe.
 
-## Siguiente experimento propuesto (E75, un cambio, a decidir con Agente A)
+## Siguiente experimento propuesto (E75, un cambio, a decidir con @vicentolabs)
 - Arranque limpio sin tocar brillo: escanear 0x36 nada mas arrancar (script de arranque nuevo),
   para aislar probe de los bloques E66/E69 que apagan y encienden HWEN.
 - Si el escaneo limpio da ACK: el problema era la secuencia del script/panel, no el chip.
