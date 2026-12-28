@@ -1,12 +1,33 @@
-# Kernel patches for the realme Pad RMP2103
+# Kernel for the realme Pad RMP2103
 
-No mainline kernel exists for the MT6768 / MT8786, so the first patches here
-bring the SoC up at all. Patches go here, numbered, one fix each:
+The port uses mainline Linux 7.4.0-rc6 from mt6768-mainline/linux, pinned to
+one commit. `build.sh` fetches that commit, checks the sha512 below, adds the
+patches in this folder and the config, then builds `linux-realme-rmp2103`.
 
-```
-0001-arm64-mediatek-add-mt6768.dtsi.patch
-0002-arm64-dts-mediatek-add-rmp2103-board.patch
-```
+- Repository: https://github.com/mt6768-mainline/linux
+- Commit: `3691632d783d102dda1b201378ad84b2cc276d45` (branch `cleanup`, 7.4.0-rc6)
+- Tarball: https://github.com/mt6768-mainline/linux/archive/3691632d783d102dda1b201378ad84b2cc276d45.tar.gz
+- sha512: `b741a3ff56b45f6f818be7f0cacab50f20dd3ffe637d6392731094dab06b212173dad337a65d11100b318df564b014deca024327fc5e9a43c6cbc037f74dad54`
+- Config: `config-realme-rmp2103.aarch64` (arm64 defconfig plus the options in `config-additions`)
+- Boot image: `boot.img`
+
+`build.sh` downloads the same bytes GitHub serves with
+`git fetch --depth 1` and `git archive --format=tar --prefix=linux-<commit>/ FETCH_HEAD | gzip -cn`,
+which gives the same file byte for byte. It then compares `sha512sum` of the
+tarball with the value in `pmaports/linux-realme-rmp2103/APKBUILD` and stops
+if they differ. The sha512 above is the same value.
+
+Patches in this folder, applied in order:
+
+| Patch | What it does |
+|---|---|
+| `0001-fs-pstore-blk-wait-for-block-device.patch` | Wait for the block device before pstore_blk opens it |
+| `0002-fs-pstore-zone-flush-buffered-log-after-recovery.patch` | Flush dirty pstore zones after recovery |
+| `0003-soc-mediatek-mtk-dvfsrc-continue-when-smc-init-fails.patch` | Let mtk-dvfsrc continue when the SMC init returns -1 |
+| `0004-drm-panel-himax-hx83102-add-realme-rmp2103-hx83.patch` | Panel entry for the Himax HX83 on this tablet |
+| `0005-backlight-add-sgm37604a-driver.patch` | SGM37604A backlight driver (kept from the experiments; the working backlight is the panel DCS one, see README) |
+| `0006-input-touchscreen-himax-hx83102e.patch` | Himax HX83102E touchscreen driver on SPI2 |
+| `0007-arm64-dts-mediatek-add-realme-rmp2103.patch` | Board DTS for the realme Pad RMP2103 |
 
 The stock tree is Android 11, kernel 4.14.186. Realme's `ro.boot.hardware` says
 `mt8786` and `ro.board.platform` says `mt6768`: same family, the mainline work
@@ -19,22 +40,10 @@ Rules from `docs/PORTING.md`:
 - A driver that can crash the boot goes behind a module parameter, off by default.
 - No vendor blobs in git.
 
-Start from the stock device tree: pull `boot.img`, run `extract-dtb` and then
-`dtc -I dtb -O dts`. Panel timings, GPIOs, regulators and I2C addresses are all
-there. `config-additions` next to this file holds the kernel options the
-tablet needs.
+The rest of this file is the bring-up history from 2026-12-14. The tablet now
+boots Cheip OS with these patches; the current state is in `../README.md`.
 
-The board file now exists: `../mt6768-realme-rmp2103.dts` (draft, with TODO
-markers for what the tablet has not told us yet). Read the stock tree next to it
-at `backups/realme Pad RMP2103/dts/fabrica.dts`; `tools/dtb-a-dts.py` made that
-text from the tablet's `dtbo.img`, without needing `dtc`.
-
-Status 2026-12-14: `../mt6768-realme-rmp2103.dts` **compiles clean** against
-`mt6768-mainline/linux` branch `cleanup` (54 KB DTB). The three errors found on
-the first try were: no `&backlight` label, `dsi0_out` instead of `dsi_out`, and
-missing `mmc0` pin groups in the SoC dtsi. To rebuild it, run `../compile-dts.sh`; it also checks the nine nodes that matter.
-
-## Build of 2026-12-14: Image, DTB and boot image
+## Bring-up build of 2026-12-14: Image, DTB and boot image
 
 The kernel builds with our board file, with the cross compiler already in WSL
 (`aarch64-linux-gnu-gcc`) and plain `defconfig`:
@@ -84,7 +93,7 @@ left was checked to exist in branch `cleanup` and to end as `=y`:
 | Display | DRM + DRM_MEDIATEK, panels HX83102 / HX83112B / NT36523, IOMMU, SMI, PWM backlight |
 | GPU | DRM_PANFROST (Mali-G52 is Bifrost) |
 | mt6358 | MFD_MT6397, regulators, RTC, fuel gauge, PMIC keys, audio codec |
-| Touch | Goodix (GT9886) and Himax HX83112B |
+| Touch | Himax HX83112B and Himax HX83102E (the live touch is HX83102E, driver in patch 0006) |
 | Storage | MMC + MMC_MTK, ext4 |
 | USB | USB_MTU3 + PHY_MTK_TPHY |
 | Log | PSTORE_RAM + PSTORE_CONSOLE + PSTORE_PMSG: keep the boot log in RAM |
