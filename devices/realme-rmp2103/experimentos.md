@@ -1654,6 +1654,7 @@ estan en `datos/`, fuera de git). Resumen:
 | E105 | 28-dic | GPU min_freq=max_freq=950000000; quitar /lib/modules, /usr/share/X11 y weston | CPU performance, GPU fija a 950 MHz, 56 MiB libres; usuario: "muy fluida! genial". Se rompe xkbcommon | si |
 | E106 | 28-dic | 12 modulos de conectividad + penny-wmtd-init/hci-up/bt-test + /usr/share/X11/xkb + cheip-conn E106 | Wi-Fi: wlan0, up rc=0, iw scan rc=0 con 24 BSS de 10 SSIDs. BT: hci0, HCI 5.1, inquiry y LE scan OK. Aviso cosmetico dev_addr_check. xkbcommon restaurado, 29.4 MiB libres | si (driver) |
 | E109 | 28-dic | IIO simulado fijo a 90 grados + bind en /sys/bus/iio/devices + autorotate=1; Auto-rotate como interruptor manual | Logs: acelerometro en iio:device0, x=-1000 -> Some(90), screen at 90; al apagarse la pantalla -> 0. Sin confirmacion visual/tactil. Wi-Fi/BT sin probar | parcial |
+| E111 | 28-dic | Diagnostico pasivo del tactil en horizontal: lector raw en C con reloj monotono, traza LD_PRELOAD de libinput y monitor | 85 down y 83 up en raw llegan a libinput; 133 xy coinciden a +-1 px (lag p50 7.8 ms, max 45.5 ms); siguen los avisos de lag (29-54 ms); con dedos apoyados el driver suelta y reabre tracking ids en el mismo punto | instrumentacion |
 
 ### E97: lo que falta del tactil
 
@@ -1771,3 +1772,26 @@ estan en `datos/`, fuera de git). Resumen:
 - Siguiente (E111): investigar el tactil en horizontal (fallas leves en la
   zona media superior) con diagnostico pasivo de eventos y coordenadas;
   pedir log de WPA/pairing si se prueba de nuevo.
+- E111: diagnostico pasivo del tactil en horizontal. Rootfs E111 = cache E110
+  + e111-touchlog (lector raw de event1, C estatico, CLOCK_MONOTONIC),
+  e111-diag.sh (inittab, monitor de uptime/bytes/loadavg/dmesg y sync) y
+  /usr/lib/cheip-input-trace.so con LD_PRELOAD en start-cheip.sh. Inodo 12
+  reservado por e2fsck: s_first_ino 13 -> escribir -> 11, e2fsck limpio.
+  Logs: 200.77 s, 5317 eventos raw (85 down, 83 up, 65 trazos) y traza
+  libinput 85/83/52 + 133 xy. Las 133 xy coinciden con raw a +-1 px; lag
+  p50 7.8 ms (down), p90 36 ms, max 45.5 ms. Zona media superior (tx
+  180..820, ty<260): 8 down entre t=14.5 y 34.9 s, todos llegan a libinput.
+  Siguen los 5 avisos de lag de 29-54 ms y el rate limit (igual que E110);
+  el backend del shell renderiza y espera page flip en el hilo del bucle de
+  eventos. Bloque final con 2-3 dedos apoyados: 41 down; cada pocos cientos
+  de ms un frame con TRACKING_ID -1 y BTN_TOUCH 0 y 8 ms despues down de
+  nuevo con tracking id nuevo en el mismo punto; el driver himax procesa
+  como 0 contactos los eventos con num_points 0/0xff. 0xED una vez a t=1.575
+  s; sin errores de checksum. Usuario: "El tactil funciona mejor ahora, y
+  las camaras tampoco funcionan". e2fsck limpio, 7087 bloques libres.
+  Reporte reportes/2026-12-28-tactil-horizontal-e111.md. Android restaurado
+  (boot E72, boot_completed=1 a los 8 s); cache con rootfs E111.
+- Siguiente (E112): quitar los up/down fantasma del tactil con dedos
+  apoyados (driver himax: diferir o ignorar un frame vacio aislado). El lag
+  de libinput (29-54 ms) necesita cambio en el shell (render/page flip
+  asincrono) y queda para otro experimento.

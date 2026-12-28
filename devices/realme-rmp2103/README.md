@@ -15,9 +15,12 @@ mainline driver. Since E109 the rootfs feeds the shell's existing rotation path
 a simulated IIO accelerometer fixed at 90 degrees, and the "Auto-rotate screen"
 setting acts as a manual landscape/vertical switch. The user confirmed the
 landscape image in E110, and noticed slight touch failures in the upper-middle
-area of the screen. E110 also brings up USB networking (ACM serial and ECM
-network over configfs): the host pings the tablet over IPv6 link-local and
-SSH reaches Dropbear.
+area of the screen. E111 logged touch in landscape: every touch reaches
+libinput and the raw and transformed coordinates match, libinput still logs
+29 to 54 ms client lag, and resting fingers make the touch driver release and
+re-press the contacts (empty event frames). E110 also brings up USB networking
+(ACM serial and ECM network over configfs): the host pings the tablet over
+IPv6 link-local and SSH reaches Dropbear.
 Anything listed in `works` in `device.json` is something I saw on this tablet;
 everything else is in `missing`.
 
@@ -107,12 +110,21 @@ I read these values from the tablet with root and adb.
   (E109) touch works in general, but in E110 the user reported slight
   failures in the upper-middle part of the screen; `cheip-shell.log` shows
   libinput "event processing lagging behind by 21 to 46 ms" warnings and then
-  rate limiting. E111 is investigating this.
+  rate limiting. E111 logged 85 down and 83 up events raw and in libinput,
+  all 133 transformed points matching the raw ones, so no touch is lost
+  between the kernel and libinput. The 29 to 54 ms lag warnings remain: the
+  shell renders and waits for the DRM page flip in its event loop thread
+  (`drmoutput.rs wait_for_page_flip`), so it does not read libinput while it
+  draws. With two or three fingers resting on the screen E111 also sees the
+  driver release all slots (`TRACKING_ID -1`, `BTN_TOUCH 0`) and press them
+  again 8 ms later at the same point: the Himax driver treats an event with
+  zero points (`num_points` 0x00 or 0xff) as all fingers lifted. The user
+  then reported that touch feels better; camera has no mainline driver yet.
 
 ## What I tried
 
-`experimentos.md` has the full log (E1 to E110), `reportes/` has the reports
-for E71 to E110, and `progreso.md` summarizes each phase, what failed and what
+`experimentos.md` has the full log (E1 to E111), `reportes/` has the reports
+for E71 to E111, and `progreso.md` summarizes each phase, what failed and what
 is left.
 
 - Boot bring-up (E1 to E36): lk checks the boot header and applies the dtbo
@@ -153,10 +165,14 @@ is left.
   The "Auto-rotate screen" setting acts as a manual landscape/vertical switch.
   The user confirmed landscape in E110 and reported Wi-Fi and Bluetooth OK,
   but noted slight touch failures in the upper-middle area in landscape.
+  E111 (passive log) shows no lost touches in libinput and no coordinate
+  mismatch; it keeps the libinput lag warnings and finds phantom
+  release/press pairs with resting fingers.
 - USB networking (E110): the configfs gadget with ACM and ECM comes up as
   `usb0`; the host pings the tablet over IPv6 link-local and SSH reaches
   Dropbear. There is no DHCP server on the tablet yet.
-- Next: investigate the touch failures in landscape (E111), get a logged WPA
+- Next: fix the phantom release/press with resting fingers in the Himax
+  driver (E112) and reduce the shell event-loop stall, get a logged WPA
   connection and Bluetooth pairing, finish USB networking (DHCP, ACM console),
   then charging, audio, suspend, camera and the standard install.
 
@@ -215,13 +231,18 @@ and in the APKBUILD.
 
 - Touch works with both axes inverted (E99). In landscape (confirmed in
   E110) the user notices slight failures in the upper-middle part of the
-  screen; `cheip-shell.log` shows libinput lag warnings of 21 to 46 ms (E111).
+  screen. E111 finds no lost touches in libinput and matching coordinates,
+  but libinput still logs 29 to 54 ms lag warnings (the shell waits for the
+  page flip inside its event loop) and resting fingers trigger phantom
+  release/press pairs (Himax driver treats empty event frames as all lifted).
 - Wi-Fi and Bluetooth (MT6631) use ported vendor modules; driver and user-space
   layers come up, and the user reported both OK in E110, but a real WPA
   connection and Bluetooth pairing are still missing from the logs.
 - The SGM41510 charger and the WT6670F PD controller have no mainline driver.
 - Audio, suspend, automatic rotation and camera are not done. Landscape by
-  default (E109) and the Auto-rotate switch are confirmed (E110).
+  default (E109) and the Auto-rotate switch are confirmed (E110). Camera was
+  opened in E111 ("recents: picture of camera 2000x1200") but there is no
+  mainline camera driver yet; the user reported it does not work.
 - USB networking (E110) works over IPv6 link-local, with no DHCP server on the
   tablet, the ACM console untested (0660 root:dialout on the host) and a
   cosmetic `write error: Invalid argument` when configfs is mounted.

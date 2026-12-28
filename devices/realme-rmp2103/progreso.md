@@ -1,7 +1,7 @@
 # Progreso del port: realme Pad RMP2103
 
 Que he intentado en cada fase, que paso, que fallo y que queda. El detalle
-esta en `experimentos.md` (E1..E110) y en `reportes/` (un informe por
+esta en `experimentos.md` (E1..E111) y en `reportes/` (un informe por
 experimento desde E71). Las fotos estan en `evidencias/`.
 
 ## Fases
@@ -19,6 +19,7 @@ experimento desde E71). Las fotos estan en `evidencias/`.
 | Fluidez y red | E100..E108 | Quitar instrumentacion, cpufreq (E101), Panfrost (E102), libLLVM y femtovg (E103), CPU performance (E104), GPU fija 950 MHz (E105), Wi-Fi/BT driver (E106) y capa de usuario Wi-Fi/BT (E107-E108) | La fluidez pasa de software lento a GPU con CPU a tope: el usuario confirma "muy fluida! genial" en E103 y E105. E101 da cpufreq en dos dominios (schedutil); E102 da card0/card1 y renderD128. E106: `wlan0` sube, `iw scan` da 24 BSS de 10 SSIDs; `hci0`, HCI 5.1, inquiry y LE scan OK. E107 anade NetworkManager 1.58.1, BlueZ 5.88, dbus y doas/cheip-helper. E108 arregla el helper setuid de D-Bus y el helper bt: wlan0 pasa a disconnected (NM-MANAGED yes), `nmcli device wifi rescan` rc=0 y lista 28 redes; `helper bt on` rc=0 y controlador Powered yes. Queda probar conexion WPA y emparejamiento real | GPU y capa de red/BT funcionan; conexion real pendiente |
 | Orientacion | E109 | Poner horizontal por defecto sin recompilar cheip-shell: IIO simulado fijo a 90 y autorotate=1; Auto-rotate screen como interruptor manual | Logs: bind activo en /sys/bus/iio/devices, acelerometro en iio:device0, x=-1000 -> Some(90), screen at 90; al apagarse la pantalla por inactividad -> 0. En E110 el usuario confirma que la rotacion ya va; los logs ven screen at 90/0 alternando con el interruptor. Wi-Fi/BT: el usuario los da por buenos, pero sin conexion WPA ni pairing en los logs. Tactil en horizontal con ligeras fallas en la zona media superior | Horizontal confirmado; tactil en horizontal con fallas leves (E111) |
 | Red USB | E110 | Gadget compuesto ACM (ttyGS0) + ECM (usb0) por configfs en el UDC musb-hdrc, desligando antes g_serial | Tablet: unbind g_serial rc=0, bind UDC rc=0, state=configured, usb0 up carrier=1, 10.42.0.1/24 y IPv6 link-local. Host: lsusb ve 1d6b:0104, enx021a7dda7102, ping IPv6 4/4 y 3/3 (0.25-0.67 ms), SSH llega a Dropbear (pide autenticacion). Monitor tablet: vecino REACHABLE/STALE y trafico rx/tx. Sin DHCP en la tablet ni consola ACM probada | Hecho: ping y SSH llegan; falta DHCP/ACM y pulir avisos |
+| Tactil horizontal | E111 | Diagnostico pasivo del tactil en horizontal: lector raw de event1, traza LD_PRELOAD de libinput y monitor de tiempos | Sin perdida de toques en libinput: 85 down y 83 up en raw llegan a libinput, 133 xy coinciden a +-1 px, lag p50 7.8 ms y max 45.5 ms. Siguen los avisos de lag (29-54 ms). Con dedos apoyados el driver himax suelta y reabre los tracking ids cada pocos cientos de ms. Usuario: "El tactil funciona mejor ahora, y las camaras tampoco funcionan" | parcial |
 
 ## Que fallo y por que
 
@@ -77,12 +78,22 @@ experimento desde E71). Las fotos estan en `evidencias/`.
   behind by 21-46ms" y luego "log rate limit exceeded". Hipotesis abiertas:
   mapeo/rotacion del tactil o lag del cliente; E111 lo investiga con
   diagnostico pasivo.
+- E111: el mapeo no falla (133 xy raw/libinput coinciden a +-1 px y no se
+  pierde ningun down en la zona media superior), pero los avisos de lag
+  siguen (29-54 ms). El backend del shell renderiza y espera el page flip
+  (drmoutput.rs wait_for_page_flip) en el hilo del bucle de eventos: mientras
+  dibuja no atiende libinput. Con dedos apoyados hay up/down fantasma: el
+  driver himax convierte en "soltar todo" un evento con 0 puntos (num_points
+  0x00/0xff) y libinput ve TRACKING_ID -1 y down nuevo 8 ms despues en el
+  mismo punto. El usuario dice que el tactil va mejor, pero no hay cambio
+  funcional en E111 que lo explique.
 
 ## Que queda
 
-1. E111: tactil en horizontal (ligeras fallas en la zona media superior):
-   diagnostico pasivo de eventos y coordenadas, y revisar los avisos de
-   libinput (21-46 ms).
+1. E112: tactil en horizontal: quitar los up/down fantasma con dedos
+   apoyados (driver himax: diferir o ignorar un frame vacio aislado). El lag
+   de libinput (29-54 ms) necesita cambio en el shell (render/page flip
+   asincrono).
 2. Wi-Fi/BT: el usuario los da por buenos, pero falta log de una conexion
    WPA real y de un emparejamiento (SSID y clave se escriben solo en la
    tablet, no en el chat).
@@ -98,7 +109,7 @@ experimento desde E71). Las fotos estan en `evidencias/`.
 
 ## Estado de la tablet
 
-Android restaurado tras E110 (boot E72, `boot_completed=1` a los 12 s); el
-cache conserva el rootfs E110 (7227 bloques libres, 28.2 MiB). Para volver a
+Android restaurado tras E111 (boot E72, `boot_completed=1` a los 8 s); el
+cache conserva el rootfs E111 (7087 bloques libres, 27.7 MiB). Para volver a
 Cheip OS: fastboot y flashear `work-e102/boot-rmp2103-e102.img` y
-`work-e110/cache-e110.img`.
+`work-e111/cache-e111.img`.
