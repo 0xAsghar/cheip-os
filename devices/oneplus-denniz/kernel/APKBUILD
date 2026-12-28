@@ -5,7 +5,7 @@
 maintainer="dehnda <dehnda@users.noreply.github.com>"
 pkgname=linux-postmarketos-mediatek-mt6893
 pkgver=7.3.3
-pkgrel=5
+pkgrel=6
 pkgdesc="Mainline Linux 7.3.3 for MT6893 (OnePlus Nord 2 5G)"
 arch="aarch64"
 _carch="arm64"
@@ -53,6 +53,7 @@ source="
 	0019-Input-edt-ft5x06-guard-optional-regulators-in-suspend.patch
 	0020-mediatek-wlan-do-not-arm-WiFi-IRQ-as-wakeup-source.patch
 	0021-Input-add-OnePlus-MXM1120-Hall-alert-slider-driver.patch
+	0022-mediatek-mt6893-add-denniz-modem-voice-and-mic.patch
 "
 builddir="$srcdir/linux-$_commit"
 
@@ -110,4 +111,5 @@ d8f1affe10777bb81257e41dea99903d802cb2042525739df8effaa07dad2aa8fcae6ae4e35a3a45
 2b6c8d6d872b88031fa8ad86429b75620a0519c1ab01fb720f08624704ee891da8c1f164ae767e2a77b42ee9b3a73354647a12e9de08077f254b0ceff7cdc7a7  0019-Input-edt-ft5x06-guard-optional-regulators-in-suspend.patch
 ee8e2c2a1323a9fedbabb1ddc0a19598256cf8b06c4738c75dd3b042ada4d541acf5a2722c044e90038e9c99830c69f225a700d88bb761443f4230042dffa53f  0020-mediatek-wlan-do-not-arm-WiFi-IRQ-as-wakeup-source.patch
 76e80125252d217cbda6eaeb0b32a911f09b710556e5ea5db3da0fb4f755d23de742ade7f264e0fab81f13531ca7d22a728d0e2eee8ac18302d100e92bf3c36b  0021-Input-add-OnePlus-MXM1120-Hall-alert-slider-driver.patch
+f7fabc613861cc823d27ca1913aa35fe35ebb8602f7c1f111f5f88b23c1acea40b918538935ae2f2df93608bbe0681f6b76f6cd329c0288aab6f782aa1c12474  0022-mediatek-mt6893-add-denniz-modem-voice-and-mic.patch
 "

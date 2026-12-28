@@ -7,8 +7,9 @@ Status: **port in progress / bring-up**. Mainline Linux boots from the stock
 OnePlus LK, and a Cheip OS image is installed on `userdata` with USB NCM
 networking/SSH (`user@172.16.42.1`). Display, touch, the Panfrost GPU and
 Cheip shell, USB networking, charging, the BQ28Z610 battery fuel gauge,
-Wi-Fi, Bluetooth, speaker audio, haptics, the alert slider and s2idle
-suspend work; microphone/headset audio, modem, camera, ambient-light/
+Wi-Fi, Bluetooth, speaker audio, microphone capture, haptics, the alert
+slider, s2idle suspend and the modem (SIM registration, IPv4 mobile data
+and SMS sending) work; calls, earpiece/headset audio, camera, ambient-light/
 proximity sensors and NFC are still missing. It is not yet installable
 through the Cheip OS installer.
 
@@ -100,8 +101,21 @@ Works in mainline 7.3.3 + postmarketOS edge (console/openrc):
   `bluez-openrc`, `bluez-btmgmt` installed for testing)
 - Audio: dual NXP TFA9874 speaker amps on I2C8 (`0x34`, `0x37`, revision
   `0x0c74`) driven by AFE I2S3 through a `mediatek,mt6893-denniz-mt6359`
-  sound card (`mt6893_mt6359`); 48 kHz S16_LE stereo test tone is audible.
-  MT6359 PMIC codec child node added; microphone/headset routing not tested
+  sound card (`mt6893_mt6359`); 48 kHz S16_LE stereo playback works with
+  the original TFA9874 driver (patch 0010). `denniz-audio.start` restores the
+  volatile I2S3 mixer routes after each boot, and `50-denniz.conf` provides
+  a 48 kHz S16_LE dmix default so the shell player, browser and system sounds
+  can share `hw:0,0`. The MT6359 PMIC codec is wired through MTKAIF; main
+  microphone capture (`UL1`/ADDA) is verified. Earpiece/TFA channel
+  selection and call downlink/uplink routing are still being finished.
+- Modem: MD1 through the mainline CCCI/CCIF/DPMAIF/SCP stack (patch 0022),
+  with the stock R_11 SCP mailbox tables, MT6315 modem rails, a private
+  modem filesystem working copy and the audited RPC policy. After the bring-up
+  helper starts SCP and MD (`takeover`, `on`, `release-with-dl`), the modem
+  reaches HS2/CCISM state 5, the SIM registers (`AT+CPIN? READY`,
+  `AT+CEREG: 3,1`), IPv4 mobile data passes DNS/TCP/ping and SMS sending
+  succeeds (`+CMGS`). ModemManager AT integration and boot-time automation
+  are not wired yet; voice calls are still under bring-up.
 - Suspend/s2idle: automatic sleep via `cheip-sleep` (Cheip shell helper),
   wakes on RTC alarms and power/volume keys, WiFi reconnects and passes
   traffic after resume; screen stays on when woken by the power key
@@ -128,9 +142,10 @@ Works in mainline 7.3.3 + postmarketOS edge (console/openrc):
 
 Missing / not ported yet:
 
-- microphone/headset/call audio, modem/calls, camera, ambient-light and
-  proximity sensors (TCS3701 behind the MTK SCP sensor hub/NanoHub), NFC,
-  deep SoC suspend (s2idle works; WiFi WoW/broad wakeup not implemented)
+- calls and earpiece/headset/call audio, ModemManager/boot-time modem
+  automation, camera, ambient-light and proximity sensors (TCS3701 behind
+  the MTK SCP sensor hub/NanoHub), NFC, deep SoC suspend (s2idle works;
+  WiFi WoW/broad wakeup not implemented)
 - installer/release integration: the Cheip OS shell runs locally on the
   device, but the port is not yet built and tested as an official image
 
