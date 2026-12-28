@@ -1,7 +1,7 @@
 # Progreso del port: realme Pad RMP2103
 
 Que he intentado en cada fase, que paso, que fallo y que queda. El detalle
-esta en `experimentos.md` (E1..E109) y en `reportes/` (un informe por
+esta en `experimentos.md` (E1..E110) y en `reportes/` (un informe por
 experimento desde E71). Las fotos estan en `evidencias/`.
 
 ## Fases
@@ -17,7 +17,8 @@ experimento desde E71). Las fotos estan en `evidencias/`.
 | Luz | E71..E92 | Secuencia de encendido del panel y brillo | Android 11 usa el brillo DCS del panel (0x51/0x52), no el SGM. Se anade LUT exponencial stock (max normal 3604) y las secuencias de deep sleep stock. Dos ciclos apagado/encendido limpios y la pantalla se ve | Hecho |
 | Cheip OS | E93..E99 | cheip-shell 0.6.42 sobre rootfs Alpine/Cheip aarch64 en `cache` y orientacion del tactil | La shell arranca, pinta a 1200x2000 y la escala 2 se ve bien. Teclas Volume y Power funcionan por evdev. El tactil llega a Slint (E97). E98 sincroniza el DTS con el arbol probado (quito el backlight SGM y anadio `regulator-va09`) y con `touchscreen-inverted-y` el eje vertical cuadra pero los destinos fallan. E99 anade `touchscreen-inverted-x`: el usuario confirma que el tactil funciona muy bien. La prueba iba con traza LD_PRELOAD y lector raw, que anaden lag. Wi-Fi/BT (MT6631) siguen sin driver | Cheip OS carga; pantalla y tactil funcionan |
 | Fluidez y red | E100..E108 | Quitar instrumentacion, cpufreq (E101), Panfrost (E102), libLLVM y femtovg (E103), CPU performance (E104), GPU fija 950 MHz (E105), Wi-Fi/BT driver (E106) y capa de usuario Wi-Fi/BT (E107-E108) | La fluidez pasa de software lento a GPU con CPU a tope: el usuario confirma "muy fluida! genial" en E103 y E105. E101 da cpufreq en dos dominios (schedutil); E102 da card0/card1 y renderD128. E106: `wlan0` sube, `iw scan` da 24 BSS de 10 SSIDs; `hci0`, HCI 5.1, inquiry y LE scan OK. E107 anade NetworkManager 1.58.1, BlueZ 5.88, dbus y doas/cheip-helper. E108 arregla el helper setuid de D-Bus y el helper bt: wlan0 pasa a disconnected (NM-MANAGED yes), `nmcli device wifi rescan` rc=0 y lista 28 redes; `helper bt on` rc=0 y controlador Powered yes. Queda probar conexion WPA y emparejamiento real | GPU y capa de red/BT funcionan; conexion real pendiente |
-| Orientacion | E109 | Poner horizontal por defecto sin recompilar cheip-shell: IIO simulado fijo a 90 y autorotate=1; Auto-rotate screen como interruptor manual | Logs: bind activo en /sys/bus/iio/devices, acelerometro en iio:device0, x=-1000 -> Some(90), screen at 90; al apagarse la pantalla por inactividad -> 0. Wi-Fi/BT siguen vivos sin conexion. Usuario no probo orientacion, tactil, Wi-Fi ni BT | Giro a 90 en logs; falta confirmacion visual y tactil |
+| Orientacion | E109 | Poner horizontal por defecto sin recompilar cheip-shell: IIO simulado fijo a 90 y autorotate=1; Auto-rotate screen como interruptor manual | Logs: bind activo en /sys/bus/iio/devices, acelerometro en iio:device0, x=-1000 -> Some(90), screen at 90; al apagarse la pantalla por inactividad -> 0. En E110 el usuario confirma que la rotacion ya va; los logs ven screen at 90/0 alternando con el interruptor. Wi-Fi/BT: el usuario los da por buenos, pero sin conexion WPA ni pairing en los logs. Tactil en horizontal con ligeras fallas en la zona media superior | Horizontal confirmado; tactil en horizontal con fallas leves (E111) |
+| Red USB | E110 | Gadget compuesto ACM (ttyGS0) + ECM (usb0) por configfs en el UDC musb-hdrc, desligando antes g_serial | Tablet: unbind g_serial rc=0, bind UDC rc=0, state=configured, usb0 up carrier=1, 10.42.0.1/24 y IPv6 link-local. Host: lsusb ve 1d6b:0104, enx021a7dda7102, ping IPv6 4/4 y 3/3 (0.25-0.67 ms), SSH llega a Dropbear (pide autenticacion). Monitor tablet: vecino REACHABLE/STALE y trafico rx/tx. Sin DHCP en la tablet ni consola ACM probada | Hecho: ping y SSH llegan; falta DHCP/ACM y pulir avisos |
 
 ## Que fallo y por que
 
@@ -62,24 +63,42 @@ experimento desde E71). Las fotos estan en `evidencias/`.
 - E109 reutilizaba el inodo 12 (orphan file de E108) al construir con
   `debugfs` y `e2fsck` borraba el arbol nuevo; se libero el inodo 12 en una
   copia antes de `debugfs` y `e2fsck -fy` limpio solo ese bit.
+- E110: el kernel trae g_serial atado al UDC musb-hdrc y al arrancar avisa
+  "couldn't find an available UDC"; el gadget de configfs no enlaza mientras
+  g_serial siga ahi. Se desliga escribiendo gadget.0 en
+  /sys/bus/gadget/devices/gadget.0/driver/unbind y luego se enlaza el UDC.
+- E110: al montar configfs sale "write error: Invalid argument" (cosmetico, el
+  gadget funciona). No hay servidor DHCP en la tablet, asi que NetworkManager
+  del host se queda en "getting IP configuration" y la prueba usa IPv6
+  link-local. /dev/ttyACM0 del host es root:dialout 0660 y el usuario no esta
+  en dialout: la consola ACM no se probo sin root.
+- Tactil en horizontal (E110): el usuario nota ligeras fallas en la zona media
+  superior; cheip-shell.log tiene avisos de libinput "event processing lagging
+  behind by 21-46ms" y luego "log rate limit exceeded". Hipotesis abiertas:
+  mapeo/rotacion del tactil o lag del cliente; E111 lo investiga con
+  diagnostico pasivo.
 
 ## Que queda
 
-1. E109: confirmar en la tablet horizontal, tactil y el interruptor
-   Auto-rotate screen; probar conexion Wi-Fi real con contrasena y
-   emparejamiento BT desde la shell (SSID y clave se escriben en la tablet,
-   no en el chat).
-2. Autorotacion automatica: sin driver SCP no hay; E109 deja horizontal por
-   defecto con interruptor manual, pendiente de confirmar.
-3. USB networking (el gadget ya enumera en el initramfs), carga (SGM41510 y
-   WT6670F), audio, suspend y camara.
-4. Instalacion estandar de `install.json` con la imagen de sistema, que no se
+1. E111: tactil en horizontal (ligeras fallas en la zona media superior):
+   diagnostico pasivo de eventos y coordenadas, y revisar los avisos de
+   libinput (21-46 ms).
+2. Wi-Fi/BT: el usuario los da por buenos, pero falta log de una conexion
+   WPA real y de un emparejamiento (SSID y clave se escriben solo en la
+   tablet, no en el chat).
+3. Red USB: servidor DHCP o IP fija en el host, consola ACM (ttyACM0
+   0660 root:dialout), quitar el aviso cosmetico de configfs y dejar el
+   gadget como parte de la instalacion estandar.
+4. Autorotacion automatica: sin driver SCP no hay; E109 deja horizontal por
+   defecto con interruptor manual, ya confirmado por el usuario.
+5. Carga (SGM41510 y WT6670F), audio, suspend y camara.
+6. Instalacion estandar de `install.json` con la imagen de sistema, que no se
    ha probado de principio a fin. El build aarch64 en la nube todavia no esta
    verde; las pruebas usan un rootfs local en `cache`.
 
 ## Estado de la tablet
 
-Android restaurado tras E109 (boot E72, `boot_completed=1` a los 12 s); el
-cache conserva el rootfs E109 (7229 bloques libres, 28.2 MiB). Para volver a
+Android restaurado tras E110 (boot E72, `boot_completed=1` a los 12 s); el
+cache conserva el rootfs E110 (7227 bloques libres, 28.2 MiB). Para volver a
 Cheip OS: fastboot y flashear `work-e102/boot-rmp2103-e102.img` y
-`work-e109/cache-e109.img`.
+`work-e110/cache-e110.img`.

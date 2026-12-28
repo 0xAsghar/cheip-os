@@ -1748,5 +1748,26 @@ estan en `datos/`, fuera de git). Resumen:
   y dejo la tablet en fastboot. e2fsck limpio, 7229 bloques libres.
   Reporte reportes/2026-12-28-orientacion-horizontal-e109.md. Android
   restaurado (boot E72, boot_completed=1 a los 12 s); cache con rootfs E109.
-- Siguiente (E110): confirmar E109 en la tablet (horizontal, tactil,
-  Auto-rotate screen) y probar conexion Wi-Fi real y emparejamiento BT.
+- E110: red USB por configfs. /usr/local/bin/usb-net.sh desliga g_serial
+  (gadget.0) del bus gadget, monta configfs y crea el gadget cheip
+  (1d6b:0104) con ACM (ttyGS0) y ECM (usb0) en el UDC musb-hdrc.5.auto;
+  usb0 con MAC 02:1a:7d:da:71:01 y 10.42.0.1/24. Host: lsusb ve 1d6b:0104,
+  interfaz enx021a7dda7102, ping IPv6 link-local a fe80::1a:7dff:feda:7101
+  4/4 y 3/3 (0.25-0.67 ms), SSH llega a Dropbear (Permission denied
+  publickey,password); monitor en tablet: carrier=1, udc configured, vecino
+  REACHABLE/STALE y trafico rx/tx. Aviso cosmetico "write error: Invalid
+  argument" al montar configfs; no hay DHCP en la tablet (NM del host se
+  queda en getting IP configuration); ttyACM0 root:dialout 0660 (ACM sin
+  probar). e2fsck limpio, 7227 bloques libres. Reporte
+  reportes/2026-12-28-usb-networking-e110.md. Android restaurado (boot E72,
+  boot_completed=1 a los 12 s); cache con rootfs E110.
+- Usuario tras E110: "la rotacion de la tablet ya va, wifi ok, bluethooth ok,
+  pero el tactil note ligeras fallas, en el medio superior, estando en
+  horizontal". Horizontal confirmado; Auto-rotate alterna screen at 90/0 en
+  los logs. Wi-Fi/BT reportados ok por el usuario pero sin asociacion WPA ni
+  pairing en los logs (wlan0 disconnected, sin perfiles NM, solo "tv"
+  Paired: no). Tactil: avisos libinput "event processing lagging behind by
+  21-46ms" y rate limit en cheip-shell.log.
+- Siguiente (E111): investigar el tactil en horizontal (fallas leves en la
+  zona media superior) con diagnostico pasivo de eventos y coordenadas;
+  pedir log de WPA/pairing si se prueba de nuevo.

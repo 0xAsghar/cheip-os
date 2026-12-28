@@ -51,9 +51,26 @@
 - Android restaurado: boot E72, boot_completed=1 a los 12 s. Cache con el
   rootfs E109.
 
+## Confirmacion del usuario (E110)
+- Usuario: "la rotacion de la tablet ya va, wifi ok, bluethooth ok, pero el
+  tactil note ligeras fallas, en el medio superior, estando en horizontal".
+  El horizontal por defecto y el interruptor Auto-rotate screen quedan
+  validados visualmente.
+- En la sesion E110 la shell alterno "rotate: screen at 90" / "screen at 0"
+  varias veces y registro "recents: picture of settings 2000x1200, lit 100%"
+  (ver work-e110/logs/cheip-shell.log y e109-monitor.log, i=17 y 18).
+- Tactil en horizontal: ligeras fallas en la zona media superior. El log
+  anade avisos de libinput "event1 - Himax HX83102E Touchscreen: client bug:
+  event processing lagging behind by 46ms / 29ms / 21ms / 45ms" y despues
+  "log rate limit exceeded". Siguiente experimento E111.
+- Wi-Fi/BT: el usuario los da por buenos, pero los logs de la sesion E110 no
+  muestran asociacion WPA (wlan0 disconnected en todas las muestras, sin
+  perfiles NM ni emparejamiento; solo "tv" 38:E7:C0:24:EC:18 con Paired: no).
+  Falta evidencia persistida; se anota como reportado por el usuario.
+
 ## Pendiente
-- Confirmar en la tablet: horizontal al arrancar, tactil alineado y el ajuste
-  Auto-rotate screen pasando de horizontal a vertical y viceversa.
-- Probar conexion Wi-Fi real con contrasena escrita solo en la tablet y
-  emparejamiento Bluetooth real.
+- E111: investigar el fallo leve del tactil en la zona media superior en
+  horizontal y los avisos de lag de libinput.
+- Conseguir log de una conexion Wi-Fi real y de un emparejamiento Bluetooth
+  real (sin exponer claves).
 - Autorotacion automatica real sigue sin driver mainline para el SCP de MTK.

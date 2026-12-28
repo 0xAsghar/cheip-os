@@ -7,13 +7,17 @@ touch node. After E100 to E105 the shell runs on the Mali-G52 GPU (Panfrost
 and femtovg) with CPU and GPU clocks raised, and it feels smooth. Wi-Fi and
 Bluetooth (MT6631) bring up `wlan0` and `hci0` and scan in E106. Since E108
 NetworkManager and BlueZ run on top: NetworkManager manages `wlan0` and
-lists nearby networks, and BlueZ powers the controller. A real WPA
-connection and pairing are still pending. Auto-rotation is not available: the
+lists nearby networks, and BlueZ powers the controller. In E110 the user
+confirmed that rotation works and reported Wi-Fi and Bluetooth OK; the logs
+still show no WPA association or pairing. Auto-rotation is not available: the
 sensors sit behind MediaTek's SCP sensor hub with proprietary firmware and no
 mainline driver. Since E109 the rootfs feeds the shell's existing rotation path
 a simulated IIO accelerometer fixed at 90 degrees, and the "Auto-rotate screen"
-setting acts as a manual landscape/vertical switch. The logs show the turn to
-90 degrees; visual and touch confirmation on the tablet is still pending.
+setting acts as a manual landscape/vertical switch. The user confirmed the
+landscape image in E110, and noticed slight touch failures in the upper-middle
+area of the screen. E110 also brings up USB networking (ACM serial and ECM
+network over configfs): the host pings the tablet over IPv6 link-local and
+SSH reaches Dropbear.
 Anything listed in `works` in `device.json` is something I saw on this tablet;
 everything else is in `missing`.
 
@@ -32,7 +36,7 @@ everything else is in `missing`.
 | Touch | Himax HX83102E (noflash) on SPI2, `himax,hx83102e_nf`. The vendor `gt9886` firmware files do not match the live device tree |
 | Charging | SGM41510 on i2c5 0x6b, WT6670F USB PD on i2c7 0x37 |
 | PMIC | mt6358 |
-| Wi-Fi / Bluetooth | MediaTek MT6631; vendor gen4m and WMT modules ported in E106, NetworkManager and BlueZ in E108, real connection pending |
+| Wi-Fi / Bluetooth | MediaTek MT6631; vendor gen4m and WMT modules ported in E106, NetworkManager and BlueZ in E108; user reports Wi-Fi and Bluetooth OK, real WPA connection and pairing still missing from the logs |
 | Stock | Android 11, build `RMP2103_11_A.18`, kernel 4.14.186 |
 | Bootloader | Unlocked (verified boot orange), rooted with Magisk v31.1 on a patched `boot` |
 
@@ -68,33 +72,47 @@ I read these values from the tablet with root and adb.
   (`disconnected`), `nmcli device wifi rescan` succeeds and `nmcli dev wifi
   list` shows 28 rows of nearby networks; `bluetoothctl` reports the
   controller Powered yes. A cosmetic `dev_addr_check` warning still appears
-  when the driver registers `wlan0`/`wlan1`. Real WPA connection and
-  Bluetooth pairing have not been tested yet. E109 kept NetworkManager and
-  BlueZ alive during the orientation test; `wlan0` stayed disconnected and no
-  device was paired, so both remain pending.
-- **Landscape by default (E109, pending visual check)**: the existing
+  when the driver registers `wlan0`/`wlan1`. E109 kept NetworkManager and
+  BlueZ alive during the orientation test. In E110 the user reported that
+  Wi-Fi and Bluetooth work on the tablet. The logs of that boot still show
+  `wlan0` disconnected, no NetworkManager profiles and only an unpaired "tv"
+  device, so a real WPA connection and pairing are not yet in the logs.
+- **Landscape by default (E109, confirmed in E110)**: the existing
   auto-rotation path in cheip-shell 0.6.42 is used without recompiling. The
   rootfs bind-mounts `/usr/share/cheip-rmp2103/iio` over `/sys/bus/iio/devices`
   with a simulated accelerometer fixed at 90 degrees and seeds `autorotate=1`
   in `/.local/share/cheip/data.json`. The log shows the sensor found at
-  `iio:device0`, `x -1000 y 0 z 0 -> Some(90)` and `screen at 90°`. Turning the
-  screen off by inactivity logged `screen at 0°`; returning at wake is not
-  observed. In the UI, "Auto-rotate screen" should work as a manual
-  landscape/vertical switch, but nobody has confirmed the image, touch
-  alignment or the switch on the tablet yet.
+  `iio:device0`, `x -1000 y 0 z 0 -> Some(90)` and `screen at 90°`. In E110 the
+  user confirmed the landscape screen ("la rotacion de la tablet ya va"); the
+  logs show the shell alternating `screen at 90°` and `screen at 0°` as the
+  "Auto-rotate screen" switch is used as a manual landscape/vertical switch.
+  Touch works in landscape except for the slight failures in the upper-middle
+  area listed under Known issues.
+- **USB networking (E110)**: `/usr/local/bin/usb-net.sh` unbinds the legacy
+  `g_serial` gadget and builds a configfs gadget with ACM (`ttyGS0`) and ECM
+  (`usb0`) on `musb-hdrc.5.auto`. The host sees `1d6b:0104`, creates
+  `enx021a7dda7102`, and `ping -6` to the tablet's link-local address
+  `fe80::1a:7dff:feda:7101` answers (0.25 to 0.67 ms); SSH reaches Dropbear
+  and is asked to authenticate. There is no DHCP server on the tablet yet, so
+  the host stays on "getting IP configuration" and the test uses IPv6
+  link-local; the ACM serial port on the host is `root:dialout` 0660 and not
+  tested without root.
 - **Hardware keys**: Volume + and Volume - show the volume HUD. Holding Power
   for 600 ms opens the power menu (Power off, Restart, Lock, Screenshot).
 - **Touch**: the driver loads `FW_HX83102E_TXD.bin` and enables sensing. The
   touch node sets `touchscreen-inverted-y` and `touchscreen-inverted-x`; with
   both, taps, swipes and icons land where I touch (E99). The E98 and E99 runs
   used an LD_PRELOAD trace and a raw event reader that made the shell laggy;
-  E100 removed them and E103/E105 moved rendering to the GPU. Touch alignment
-  in landscape (E109) has not been checked yet.
+  E100 removed them and E103/E105 moved rendering to the GPU. In landscape
+  (E109) touch works in general, but in E110 the user reported slight
+  failures in the upper-middle part of the screen; `cheip-shell.log` shows
+  libinput "event processing lagging behind by 21 to 46 ms" warnings and then
+  rate limiting. E111 is investigating this.
 
 ## What I tried
 
-`experimentos.md` has the full log (E1 to E109), `reportes/` has the reports
-for E71 to E109, and `progreso.md` summarizes each phase, what failed and what
+`experimentos.md` has the full log (E1 to E110), `reportes/` has the reports
+for E71 to E110, and `progreso.md` summarizes each phase, what failed and what
 is left.
 
 - Boot bring-up (E1 to E36): lk checks the boot header and applies the dtbo
@@ -133,10 +151,14 @@ is left.
   simulated IIO accelerometer fixed at 90 degrees and seeds `autorotate=1`; the
   logs show the existing shell rotation path turn the screen to 90 degrees.
   The "Auto-rotate screen" setting acts as a manual landscape/vertical switch.
-  Visual and touch confirmation are pending.
-- Next: check E109 on the tablet (landscape, touch, Auto-rotate switch), test a
-  real Wi-Fi connection and Bluetooth pairing from the shell, then USB
-  networking, charging, audio, suspend, camera and the standard install.
+  The user confirmed landscape in E110 and reported Wi-Fi and Bluetooth OK,
+  but noted slight touch failures in the upper-middle area in landscape.
+- USB networking (E110): the configfs gadget with ACM and ECM comes up as
+  `usb0`; the host pings the tablet over IPv6 link-local and SSH reaches
+  Dropbear. There is no DHCP server on the tablet yet.
+- Next: investigate the touch failures in landscape (E111), get a logged WPA
+  connection and Bluetooth pairing, finish USB networking (DHCP, ACM console),
+  then charging, audio, suspend, camera and the standard install.
 
 ## Install
 
@@ -191,13 +213,17 @@ and in the APKBUILD.
 
 ## Known issues
 
-- Touch works with both axes inverted (E99). Touch alignment in landscape
-  (E109) has not been checked yet.
+- Touch works with both axes inverted (E99). In landscape (confirmed in
+  E110) the user notices slight failures in the upper-middle part of the
+  screen; `cheip-shell.log` shows libinput lag warnings of 21 to 46 ms (E111).
 - Wi-Fi and Bluetooth (MT6631) use ported vendor modules; driver and user-space
-  layers come up, but a real WPA connection and Bluetooth pairing are untested.
+  layers come up, and the user reported both OK in E110, but a real WPA
+  connection and Bluetooth pairing are still missing from the logs.
 - The SGM41510 charger and the WT6670F PD controller have no mainline driver.
 - Audio, suspend, automatic rotation and camera are not done. Landscape by
-  default (E109) works in the logs but needs visual and touch confirmation.
-- USB networking is not tested. The USB gadget enumerates in the initramfs.
+  default (E109) and the Auto-rotate switch are confirmed (E110).
+- USB networking (E110) works over IPv6 link-local, with no DHCP server on the
+  tablet, the ACM console untested (0660 root:dialout on the host) and a
+  cosmetic `write error: Invalid argument` when configfs is mounted.
 - The cloud CI build of the aarch64 Cheip packages is not green yet. My tests
   use a local aarch64 rootfs in the `cache` partition.
