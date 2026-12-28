@@ -1725,5 +1725,15 @@ estan en `datos/`, fuera de git). Resumen:
 - Logs: work-e100..work-e106/logs. Reportes en reportes/ (E100..E106 y
   autorotacion). Android restaurado tras E106 (boot E72, boot_completed=1 a
   los 31 s); el cache conserva el rootfs E106 (29.4 MiB libres).
-- Siguiente (E107): capa de usuario Wi-Fi/BT (NetworkManager, BlueZ, dbus,
-  doas + cheip-helper) sobre cache-e106 para que la UI de la shell conecte.
+- E107: capa de usuario Wi-Fi/BT (NetworkManager 1.58.1, BlueZ 5.88, dbus
+  1.16.6, doas 6.8.2 y cheip-helper) sobre cache-e106; dbus y BlueZ OK, pero
+  NM deja wlan0 unavailable y helper bt on devuelve 1. Reporte
+  reportes/2026-12-28-wifi-bluetooth-e107.md.
+- E108: causa de unavailable: dbus-daemon-launch-helper estaba en 0750 sin
+  setuid y D-Bus no podia lanzar wpa_supplicant. Fix: 04750 root:messagebus,
+  /var/run -> /run y helper bt on con "|| true". wlan0 pasa a disconnected
+  (NM-MANAGED yes), nmcli rescan rc=0 y lista 28 redes; helper bt on rc=0 y
+  controlador Powered yes. Pendiente probar conexion WPA y emparejamiento
+  real. Reporte reportes/2026-12-28-wifi-bluetooth-e108.md.
+- Siguiente (E109): probar conexion Wi-Fi real y emparejamiento BT desde la
+  shell con E108; decidir rotacion manual o horizontal por defecto.

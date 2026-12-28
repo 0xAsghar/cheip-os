@@ -5,9 +5,10 @@ brightness and the hardware keys work. Touch works after setting
 `touchscreen-inverted-y` (E98) and `touchscreen-inverted-x` (E99) in the
 touch node. After E100 to E105 the shell runs on the Mali-G52 GPU (Panfrost
 and femtovg) with CPU and GPU clocks raised, and it feels smooth. Wi-Fi and
-Bluetooth (MT6631) bring up `wlan0` and `hci0` and scan in E106, but the
-rootfs still lacks the user-space layer (NetworkManager, BlueZ, cheip-helper).
-Auto-rotation is not available: the sensors sit behind MediaTek's SCP sensor
+Bluetooth (MT6631) bring up `wlan0` and `hci0` and scan in E106. Since E108
+NetworkManager and BlueZ run on top: NetworkManager manages `wlan0` and
+lists nearby networks, and BlueZ powers the controller. A real WPA
+connection and pairing are still pending. Auto-rotation is not available: the sensors sit behind MediaTek's SCP sensor
 hub with proprietary firmware and no mainline driver. Anything listed in
 `works` in `device.json` is something I saw on this tablet; everything else
 is in `missing`.
@@ -27,7 +28,7 @@ is in `missing`.
 | Touch | Himax HX83102E (noflash) on SPI2, `himax,hx83102e_nf`. The vendor `gt9886` firmware files do not match the live device tree |
 | Charging | SGM41510 on i2c5 0x6b, WT6670F USB PD on i2c7 0x37 |
 | PMIC | mt6358 |
-| Wi-Fi / Bluetooth | MediaTek MT6631; works with the vendor gen4m and WMT modules ported in E106, user-space layer pending |
+| Wi-Fi / Bluetooth | MediaTek MT6631; vendor gen4m and WMT modules ported in E106, NetworkManager and BlueZ in E108, real connection pending |
 | Stock | Android 11, build `RMP2103_11_A.18`, kernel 4.14.186 |
 | Bootloader | Unlocked (verified boot orange), rooted with Magisk v31.1 on a patched `boot` |
 
@@ -52,13 +53,19 @@ I read these values from the tablet with root and adb.
   `libLLVM.so.23.1` for Mesa gallium.
 - **CPU frequency**: mediatek-cpufreq probes once the CPU and CCI nodes have
   `proc-supply` (E101).
-- **Wi-Fi and Bluetooth (driver level)**: E106 loads twelve vendor modules
-  and the `/etc/penny-*` tools from `/etc/cheip-conn.sh`. `wlan0` comes up
-  with MAC `00:08:22:78:c5:fb` and `iw scan` lists 24 BSS from 10 networks;
-  `hci0` reports HCI 5.1, BD_ADDR `00:00:46:76:63:01` and answers inquiry and
-  LE scan. A cosmetic `dev_addr_check` warning appears on `wlan0 up`. The
-  shell UI still cannot connect because NetworkManager, BlueZ and
-  `cheip-helper` are not in the rootfs (E107).
+- **Wi-Fi and Bluetooth (system level)**: E106 loads twelve vendor modules
+  and `/etc/penny-*` tools from `/etc/cheip-conn.sh`; `wlan0` comes up and
+  `iw scan` lists 24 BSS, and `hci0` reports HCI 5.1, BD_ADDR
+  `00:00:46:76:63:01` and answers inquiry and LE scan. E107 adds
+  NetworkManager 1.58.1, BlueZ 5.88, dbus and doas/cheip-helper. E108 fixes
+  the missing setuid bit on `dbus-daemon-launch-helper` so D-Bus can start
+  `wpa_supplicant`, adds `/var/run -> /run`, and makes `helper bt on` return
+  0 without a custom device name. NetworkManager marks `wlan0` as managed
+  (`disconnected`), `nmcli device wifi rescan` succeeds and `nmcli dev wifi
+  list` shows 28 rows of nearby networks; `bluetoothctl` reports the
+  controller Powered yes. A cosmetic `dev_addr_check` warning still appears
+  when the driver registers `wlan0`/`wlan1`. Real WPA connection and
+  Bluetooth pairing have not been tested yet.
 - **Hardware keys**: Volume + and Volume - show the volume HUD. Holding Power
   for 600 ms opens the power menu (Power off, Restart, Lock, Screenshot).
 - **Touch**: the driver loads `FW_HX83102E_TXD.bin` and enables sensing. The
@@ -69,8 +76,8 @@ I read these values from the tablet with root and adb.
 
 ## What I tried
 
-`experimentos.md` has the full log (E1 to E106), `reportes/` has the reports
-for E71 to E106, and `progreso.md` summarizes each phase, what failed and what
+`experimentos.md` has the full log (E1 to E108), `reportes/` has the reports
+for E71 to E108, and `progreso.md` summarizes each phase, what failed and what
 is left.
 
 - Boot bring-up (E1 to E36): lk checks the boot header and applies the dtbo
@@ -95,12 +102,19 @@ is left.
   Panfrost with `mali-supply`; E103 added `libLLVM.so.23.1` so femtovg renders
   on the GPU; E104 set the CPU governor to `performance`; E105 pinned the GPU
   at 950 MHz and trimmed the rootfs. The user confirmed it feels smooth.
-- Connectivity (E106): ported the vendor connectivity modules and `/etc/penny-*`
-  helpers. Load order matters: `penny-wmtd-init` right after `wmt_drv`, then
-  the Bluetooth and WLAN modules. Wi-Fi scans and HCI responds. `xkb` was
-  restored after E105. Auto-rotation remains out of reach (SCP sensor hub).
-- Next (E107): user-space Wi-Fi/Bluetooth layer for the shell UI, then USB
-  networking and the standard install.
+- Connectivity (E106 to E108): E106 ported the vendor connectivity modules and
+  `/etc/penny-*` helpers. Load order matters: `penny-wmtd-init` right after
+  `wmt_drv`, then the Bluetooth and WLAN modules. Wi-Fi scans and HCI
+  responds. `xkb` was restored after E105. E107 added NetworkManager, BlueZ,
+  dbus and doas/cheip-helper; E108 fixed the setuid helper that D-Bus needs
+  to start `wpa_supplicant`, added `/var/run -> /run` and fixed `bt on`
+  returning 1 when no device name is set. NetworkManager now manages `wlan0`,
+  rescans and lists 28 networks; BlueZ powers the controller. Real WPA
+  connection and pairing still need testing. Auto-rotation remains out of
+  reach (SCP sensor hub).
+- Next (E109): test a real Wi-Fi connection and Bluetooth pairing from the
+  shell, decide manual rotation or landscape by default, then USB networking,
+  charging, audio, suspend, camera and the standard install.
 
 ## Install
 
