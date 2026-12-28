@@ -1655,6 +1655,7 @@ estan en `datos/`, fuera de git). Resumen:
 | E106 | 28-dic | 12 modulos de conectividad + penny-wmtd-init/hci-up/bt-test + /usr/share/X11/xkb + cheip-conn E106 | Wi-Fi: wlan0, up rc=0, iw scan rc=0 con 24 BSS de 10 SSIDs. BT: hci0, HCI 5.1, inquiry y LE scan OK. Aviso cosmetico dev_addr_check. xkbcommon restaurado, 29.4 MiB libres | si (driver) |
 | E109 | 28-dic | IIO simulado fijo a 90 grados + bind en /sys/bus/iio/devices + autorotate=1; Auto-rotate como interruptor manual | Logs: acelerometro en iio:device0, x=-1000 -> Some(90), screen at 90; al apagarse la pantalla -> 0. Sin confirmacion visual/tactil. Wi-Fi/BT sin probar | parcial |
 | E111 | 28-dic | Diagnostico pasivo del tactil en horizontal: lector raw en C con reloj monotono, traza LD_PRELOAD de libinput y monitor | 85 down y 83 up en raw llegan a libinput; 133 xy coinciden a +-1 px (lag p50 7.8 ms, max 45.5 ms); siguen los avisos de lag (29-54 ms); con dedos apoyados el driver suelta y reabre tracking ids en el mismo punto | instrumentacion |
+| E112 | 28-dic | Driver himax (patch 0006 con cabecera): diferir 20 ms el suelte de un frame vacio (num_points 0/0xff) y cancelarlo si llega un frame con puntos; cache sin traza LD_PRELOAD | 4 toques con 3 dedos a la vez, tracking ids 0..3 sin huecos, 0 pares up/down fantasma en el mismo punto (E111: 41 down en 8 s con pares a 8 ms); sin avisos de lag en la sesion corta; 0xED una vez; e2fsck limpio, 7091 bloques libres | si |
 
 ### E97: lo que falta del tactil
 
@@ -1795,3 +1796,28 @@ estan en `datos/`, fuera de git). Resumen:
   apoyados (driver himax: diferir o ignorar un frame vacio aislado). El lag
   de libinput (29-54 ms) necesita cambio en el shell (render/page flip
   asincrono) y queda para otro experimento.
+- E112: tactil himax con dedos apoyados. Patch 0006 actualizado (con
+  cabecera): struct con spinlock, delayed_work y touch_active; un frame con 0
+  puntos (num_points 0x00/0xff) ya no suelta: si hay toque activo programa
+  release_work a 20 ms; un frame con puntos cancela el trabajo y reporta; el
+  trabajo solo suelta si touch_active sigue activo. input_mt_sync_frame e
+  input_sync bajo el lock; remove() cancela el trabajo. Kernel recompilado
+  con Image 46.828.032 B (sha256 4d86cbdc...b43) y boot-rmp2103-e112.img
+  17.686.528 B (sha256 72016db0...a8c), ramdisk y DTB de E102. Cache E112 =
+  E111 sin /usr/lib/cheip-input-trace.so y con start-cheip.sh de E110 (sin
+  LD_PRELOAD), manteniendo e111-touchlog y e111-diag.sh; s_first_ino 13->11,
+  e2fsck limpio, 7091 bloques libres. Logs: uptime 317 s, touchlog 4.92 s
+  (t=309.744 s), 1168 eventos, 218 frames SYN; 4 down y 4 up, tracking ids
+  0..3 sin huecos, max 3 dedos a la vez; 0 pares up/down fantasma <=50 ms y
+  ninguna reapertura en el mismo slot (E111: 41 down en 8 s con pares a 8 ms).
+  Zonas: tid0 (564..644,485..534), tid1 (888..933,62..100), tid2
+  (279..284,86..100), tid3 (21..42,55..80). cheip-shell.log sin avisos de lag
+  en esta sesion corta; sin e97-trace.log. dmesg: input1 y firmware OK, 0xED
+  una vez a t=0.797 s, sin errores de checksum. Usuario: "Probado, en
+  fastboot"; sin comentario sobre la sensacion. Reporte
+  reportes/2026-12-28-tactil-dedos-apoyados-e112.md. Android restaurado
+  (boot E72, boot_completed=1 a los 18 s); cache con rootfs E112.
+- Siguiente (E113): lag de libinput en el shell (29-54 ms en E110/E111): el
+  backend renderiza y espera el page flip (drmoutput.rs wait_for_page_flip)
+  en el hilo del bucle de eventos; sacar render/page flip del hilo o hacerlo
+  asincrono para que libinput.dispatch no espere.

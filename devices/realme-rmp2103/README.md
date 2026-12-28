@@ -18,7 +18,10 @@ landscape image in E110, and noticed slight touch failures in the upper-middle
 area of the screen. E111 logged touch in landscape: every touch reaches
 libinput and the raw and transformed coordinates match, libinput still logs
 29 to 54 ms client lag, and resting fingers make the touch driver release and
-re-press the contacts (empty event frames). E110 also brings up USB networking
+re-press the contacts (empty event frames). E112 changes the Himax driver to
+defer the release 20 ms and cancel it when the next frame with points arrives;
+a short test with up to three fingers logged 4 touches and no phantom
+release/press pairs. The shell event loop is unchanged. E110 also brings up USB networking
 (ACM serial and ECM network over configfs): the host pings the tablet over
 IPv6 link-local and SSH reaches Dropbear.
 Anything listed in `works` in `device.json` is something I saw on this tablet;
@@ -118,13 +121,17 @@ I read these values from the tablet with root and adb.
   draws. With two or three fingers resting on the screen E111 also sees the
   driver release all slots (`TRACKING_ID -1`, `BTN_TOUCH 0`) and press them
   again 8 ms later at the same point: the Himax driver treats an event with
-  zero points (`num_points` 0x00 or 0xff) as all fingers lifted. The user
-  then reported that touch feels better; camera has no mainline driver yet.
+  zero points (`num_points` 0x00 or 0xff) as all fingers lifted. E112 fixes
+  that in the driver (patch 0006): an empty frame only schedules a 20 ms
+  delayed release, and the next frame with points cancels it. In the E112
+  test (4.9 s, up to three fingers at once) the raw log has 4 down and 4 up,
+  tracking ids 0 to 3 without gaps and no phantom pairs; no libinput lag
+  warning appeared in that short session. Camera has no mainline driver yet.
 
 ## What I tried
 
-`experimentos.md` has the full log (E1 to E111), `reportes/` has the reports
-for E71 to E111, and `progreso.md` summarizes each phase, what failed and what
+`experimentos.md` has the full log (E1 to E112), `reportes/` has the reports
+for E71 to E112, and `progreso.md` summarizes each phase, what failed and what
 is left.
 
 - Boot bring-up (E1 to E36): lk checks the boot header and applies the dtbo
@@ -167,14 +174,16 @@ is left.
   but noted slight touch failures in the upper-middle area in landscape.
   E111 (passive log) shows no lost touches in libinput and no coordinate
   mismatch; it keeps the libinput lag warnings and finds phantom
-  release/press pairs with resting fingers.
+  release/press pairs with resting fingers. E112 defers the empty-frame
+  release in the Himax driver: 4 touches with up to three fingers, tracking
+  ids 0 to 3 and no phantom pairs.
 - USB networking (E110): the configfs gadget with ACM and ECM comes up as
   `usb0`; the host pings the tablet over IPv6 link-local and SSH reaches
   Dropbear. There is no DHCP server on the tablet yet.
-- Next: fix the phantom release/press with resting fingers in the Himax
-  driver (E112) and reduce the shell event-loop stall, get a logged WPA
-  connection and Bluetooth pairing, finish USB networking (DHCP, ACM console),
-  then charging, audio, suspend, camera and the standard install.
+- Next: reduce the shell event-loop stall (E113: render and wait for the DRM
+  page flip outside the libinput event loop), get a logged WPA connection and
+  Bluetooth pairing, finish USB networking (DHCP, ACM console), then charging,
+  audio, suspend, camera and the standard install.
 
 ## Install
 
@@ -230,11 +239,13 @@ and in the APKBUILD.
 ## Known issues
 
 - Touch works with both axes inverted (E99). In landscape (confirmed in
-  E110) the user notices slight failures in the upper-middle part of the
+  E110) the user noticed slight failures in the upper-middle part of the
   screen. E111 finds no lost touches in libinput and matching coordinates,
   but libinput still logs 29 to 54 ms lag warnings (the shell waits for the
-  page flip inside its event loop) and resting fingers trigger phantom
-  release/press pairs (Himax driver treats empty event frames as all lifted).
+  page flip inside its event loop). E112 defers the empty-frame release in
+  the Himax driver (20 ms, cancelled by the next frame with points); a short
+  test with up to three fingers logged 4 touches, tracking ids 0 to 3 and no
+  phantom release/press pairs. The shell event loop is still unchanged.
 - Wi-Fi and Bluetooth (MT6631) use ported vendor modules; driver and user-space
   layers come up, and the user reported both OK in E110, but a real WPA
   connection and Bluetooth pairing are still missing from the logs.

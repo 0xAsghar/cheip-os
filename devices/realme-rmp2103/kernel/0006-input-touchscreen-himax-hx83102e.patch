@@ -1,3 +1,14 @@
+Himax HX83102E touchscreen driver for the realme Pad RMP2103 (SPI2).
+
+What: adds the driver (E97/E98) and, since E112, defers the release of all
+contacts when an empty event frame arrives (num_points 0x00 or 0xff).
+Why: with fingers resting on the panel the controller sends empty frames;
+the driver released every slot at once and the same contacts came back 8 ms
+later with new tracking ids, which breaks held touches and two-finger
+gestures. The release is now deferred 20 ms and cancelled by the next frame
+with points; a real lift still releases after 20 ms. remove() cancels the
+delayed work.
+
 diff --git a/drivers/input/touchscreen/Kconfig b/drivers/input/touchscreen/Kconfig
 index 30f6ab6f3..6e313ed62 100644
 --- a/drivers/input/touchscreen/Kconfig
@@ -34,10 +45,10 @@ index 99746bd20..250f3f49e 100644
 +obj-$(CONFIG_TOUCHSCREEN_HIMAX_HX83102E)	+= himax_hx83102e.o
 diff --git a/drivers/input/touchscreen/himax_hx83102e.c b/drivers/input/touchscreen/himax_hx83102e.c
 new file mode 100644
-index 000000000..bb997fd41
+index 0000000..84db3d0
 --- /dev/null
 +++ b/drivers/input/touchscreen/himax_hx83102e.c
-@@ -0,0 +1,1088 @@
+@@ -0,0 +1,1142 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Driver for the Himax HX83102E "noflash" touchscreen controller on SPI.
@@ -69,12 +80,15 @@ index 000000000..bb997fd41
 +#include <linux/module.h>
 +#include <linux/of.h>
 +#include <linux/regmap.h>
++#include <linux/spinlock.h>
 +#include <linux/spi/spi.h>
 +#include <linux/unaligned.h>
++#include <linux/workqueue.h>
 +
 +#define HIMAX_FW_NAME			"FW_HX83102E_TXD.bin"
 +#define HIMAX_MAX_POINTS		10
 +#define HIMAX_SPI_MAX_XFER		4080
++#define HIMAX_RELEASE_DELAY_MS		20
 +
 +#define HIMAX_SPI_CMD_WRITE		0xf2
 +#define HIMAX_SPI_CMD_READ		0xf3
@@ -158,6 +172,9 @@ index 000000000..bb997fd41
 +	struct input_dev *input_dev;
 +	struct touchscreen_properties props;
 +	u8 *xfer_buf;
++	spinlock_t lock;
++	struct delayed_work release_work;
++	bool touch_active;
 +};
 +
 +static int himax_spi_bus_read(void *context, const void *reg_buf,
@@ -888,11 +905,48 @@ index 000000000..bb997fd41
 +	return true;
 +}
 +
++static void himax_release_work(struct work_struct *work)
++{
++	struct himax_ts_data *ts = container_of(work, struct himax_ts_data,
++						release_work.work);
++	unsigned long flags;
++
++	spin_lock_irqsave(&ts->lock, flags);
++	if (!ts->touch_active) {
++		spin_unlock_irqrestore(&ts->lock, flags);
++		return;
++	}
++
++	ts->touch_active = false;
++	input_mt_sync_frame(ts->input_dev);
++	input_sync(ts->input_dev);
++	spin_unlock_irqrestore(&ts->lock, flags);
++}
++
 +static void himax_process_event(struct himax_ts_data *ts,
 +				const struct himax_event *event)
 +{
++	unsigned long flags;
 +	int i;
 +	int num_points_left = himax_event_get_num_points(event);
++
++	spin_lock_irqsave(&ts->lock, flags);
++	if (num_points_left == 0) {
++		/*
++		 * The controller sends empty frames while fingers rest on the
++		 * panel; releasing at once makes the contacts disappear and
++		 * come back with new tracking ids. Defer the release and let
++		 * the next frame with points cancel it.
++		 */
++		if (ts->touch_active)
++			schedule_delayed_work(&ts->release_work,
++					      msecs_to_jiffies(HIMAX_RELEASE_DELAY_MS));
++		spin_unlock_irqrestore(&ts->lock, flags);
++		return;
++	}
++
++	cancel_delayed_work(&ts->release_work);
++	ts->touch_active = true;
 +
 +	for (i = 0; i < HIMAX_MAX_POINTS && num_points_left > 0; i++) {
 +		if (himax_process_event_point(ts, event, i))
@@ -901,6 +955,7 @@ index 000000000..bb997fd41
 +
 +	input_mt_sync_frame(ts->input_dev);
 +	input_sync(ts->input_dev);
++	spin_unlock_irqrestore(&ts->lock, flags);
 +}
 +
 +static bool himax_event_is_all_ed(const struct himax_event *event)
@@ -1033,6 +1088,8 @@ index 000000000..bb997fd41
 +
 +	spi_set_drvdata(spi, ts);
 +	ts->spi = spi;
++	spin_lock_init(&ts->lock);
++	INIT_DELAYED_WORK(&ts->release_work, himax_release_work);
 +
 +	spi->mode = SPI_MODE_0;
 +	spi->bits_per_word = 8;
@@ -1112,8 +1169,16 @@ index 000000000..bb997fd41
 +};
 +MODULE_DEVICE_TABLE(of, himax_of_match);
 +
++static void himax_remove(struct spi_device *spi)
++{
++	struct himax_ts_data *ts = spi_get_drvdata(spi);
++
++	cancel_delayed_work_sync(&ts->release_work);
++}
++
 +static struct spi_driver himax_spi_driver = {
 +	.probe = himax_probe,
++	.remove = himax_remove,
 +	.id_table = himax_spi_id,
 +	.driver = {
 +		.name = "himax_hx83102e",

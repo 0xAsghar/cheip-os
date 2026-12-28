@@ -1,7 +1,7 @@
 # Progreso del port: realme Pad RMP2103
 
 Que he intentado en cada fase, que paso, que fallo y que queda. El detalle
-esta en `experimentos.md` (E1..E111) y en `reportes/` (un informe por
+esta en `experimentos.md` (E1..E112) y en `reportes/` (un informe por
 experimento desde E71). Las fotos estan en `evidencias/`.
 
 ## Fases
@@ -20,6 +20,7 @@ experimento desde E71). Las fotos estan en `evidencias/`.
 | Orientacion | E109 | Poner horizontal por defecto sin recompilar cheip-shell: IIO simulado fijo a 90 y autorotate=1; Auto-rotate screen como interruptor manual | Logs: bind activo en /sys/bus/iio/devices, acelerometro en iio:device0, x=-1000 -> Some(90), screen at 90; al apagarse la pantalla por inactividad -> 0. En E110 el usuario confirma que la rotacion ya va; los logs ven screen at 90/0 alternando con el interruptor. Wi-Fi/BT: el usuario los da por buenos, pero sin conexion WPA ni pairing en los logs. Tactil en horizontal con ligeras fallas en la zona media superior | Horizontal confirmado; tactil en horizontal con fallas leves (E111) |
 | Red USB | E110 | Gadget compuesto ACM (ttyGS0) + ECM (usb0) por configfs en el UDC musb-hdrc, desligando antes g_serial | Tablet: unbind g_serial rc=0, bind UDC rc=0, state=configured, usb0 up carrier=1, 10.42.0.1/24 y IPv6 link-local. Host: lsusb ve 1d6b:0104, enx021a7dda7102, ping IPv6 4/4 y 3/3 (0.25-0.67 ms), SSH llega a Dropbear (pide autenticacion). Monitor tablet: vecino REACHABLE/STALE y trafico rx/tx. Sin DHCP en la tablet ni consola ACM probada | Hecho: ping y SSH llegan; falta DHCP/ACM y pulir avisos |
 | Tactil horizontal | E111 | Diagnostico pasivo del tactil en horizontal: lector raw de event1, traza LD_PRELOAD de libinput y monitor de tiempos | Sin perdida de toques en libinput: 85 down y 83 up en raw llegan a libinput, 133 xy coinciden a +-1 px, lag p50 7.8 ms y max 45.5 ms. Siguen los avisos de lag (29-54 ms). Con dedos apoyados el driver himax suelta y reabre los tracking ids cada pocos cientos de ms. Usuario: "El tactil funciona mejor ahora, y las camaras tampoco funcionan" | parcial |
+| Tactil dedos apoyados | E112 | Driver himax (patch 0006 con cabecera): diferir 20 ms el suelte de un frame vacio (num_points 0/0xff) y cancelarlo si llega un frame con puntos; cache sin traza LD_PRELOAD | 4 toques con hasta 3 dedos a la vez, tracking ids 0..3 sin huecos, 0 pares up/down fantasma (E111 tenia 41 down en 8 s y reaperturas a 8 ms); sesion de 4.9 s sin avisos de lag; 0xED una vez; e2fsck limpio, 7091 bloques libres | si |
 
 ## Que fallo y por que
 
@@ -78,6 +79,12 @@ experimento desde E71). Las fotos estan en `evidencias/`.
   behind by 21-46ms" y luego "log rate limit exceeded". Hipotesis abiertas:
   mapeo/rotacion del tactil o lag del cliente; E111 lo investiga con
   diagnostico pasivo.
+- E112: al recompilar el kernel el host no tenia flex, bison, m4, bc ni
+  libssl-dev (se extrajeron .deb en /tmp/opencode/toolchain) y extract-cert
+  fallo enlazando libcrypto.a; con libcrypto.so.3 del host enlazado en el
+  toolchain compilo. La sesion de prueba solo tuvo 4.92 s de toques (4
+  toques) porque la tablet estuvo inactiva hasta el final; aun asi incluye
+  mantener dedos y 3 dedos a la vez.
 - E111: el mapeo no falla (133 xy raw/libinput coinciden a +-1 px y no se
   pierde ningun down en la zona media superior), pero los avisos de lag
   siguen (29-54 ms). El backend del shell renderiza y espera el page flip
@@ -90,10 +97,9 @@ experimento desde E71). Las fotos estan en `evidencias/`.
 
 ## Que queda
 
-1. E112: tactil en horizontal: quitar los up/down fantasma con dedos
-   apoyados (driver himax: diferir o ignorar un frame vacio aislado). El lag
-   de libinput (29-54 ms) necesita cambio en el shell (render/page flip
-   asincrono).
+1. E113: lag de libinput en el shell (29-54 ms en E110/E111): render y
+   wait_for_page_flip (drmoutput.rs) en el hilo del bucle de eventos; sacar
+   el render/page flip del hilo o hacerlo asincrono.
 2. Wi-Fi/BT: el usuario los da por buenos, pero falta log de una conexion
    WPA real y de un emparejamiento (SSID y clave se escriben solo en la
    tablet, no en el chat).
@@ -109,7 +115,7 @@ experimento desde E71). Las fotos estan en `evidencias/`.
 
 ## Estado de la tablet
 
-Android restaurado tras E111 (boot E72, `boot_completed=1` a los 8 s); el
-cache conserva el rootfs E111 (7087 bloques libres, 27.7 MiB). Para volver a
-Cheip OS: fastboot y flashear `work-e102/boot-rmp2103-e102.img` y
-`work-e111/cache-e111.img`.
+Android restaurado tras E112 (boot E72, `boot_completed=1` a los 18 s); el
+cache conserva el rootfs E112 (7091 bloques libres, 27.7 MiB). Para volver a
+Cheip OS: fastboot y flashear `work-e112/boot-rmp2103-e112.img` y
+`work-e112/cache-e112.img`.

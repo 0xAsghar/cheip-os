@@ -26,7 +26,7 @@ Patches in this folder, applied in order:
 | `0003-soc-mediatek-mtk-dvfsrc-continue-when-smc-init-fails.patch` | Let mtk-dvfsrc continue when the SMC init returns -1 |
 | `0004-drm-panel-himax-hx83102-add-realme-rmp2103-hx83.patch` | Panel entry for the Himax HX83 on this tablet |
 | `0005-backlight-add-sgm37604a-driver.patch` | SGM37604A backlight driver from the experiments; the working backlight is the panel DCS one, see README |
-| `0006-input-touchscreen-himax-hx83102e.patch` | Himax HX83102E touchscreen driver on SPI2 |
+| `0006-input-touchscreen-himax-hx83102e.patch` | Himax HX83102E touchscreen driver on SPI2 (E112: defers empty-frame release 20 ms) |
 | `0007-arm64-dts-mediatek-add-realme-rmp2103.patch` | Board DTS for the realme Pad RMP2103 |
 
 The stock tree is Android 11, kernel 4.14.186. Realme's `ro.boot.hardware` says
