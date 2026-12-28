@@ -126,7 +126,8 @@ I read these values from the tablet with root and adb.
   delayed release, and the next frame with points cancels it. In the E112
   test (4.9 s, up to three fingers at once) the raw log has 4 down and 4 up,
   tracking ids 0 to 3 without gaps and no phantom pairs; no libinput lag
-  warning appeared in that short session. Camera has no mainline driver yet.
+  warning appeared in that short session. The user confirmed E112: "mucho
+  mejor, seguimos". Camera has no mainline driver yet.
 
 ## What I tried
 

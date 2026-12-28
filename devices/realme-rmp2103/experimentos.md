@@ -1814,9 +1814,10 @@ estan en `datos/`, fuera de git). Resumen:
   (279..284,86..100), tid3 (21..42,55..80). cheip-shell.log sin avisos de lag
   en esta sesion corta; sin e97-trace.log. dmesg: input1 y firmware OK, 0xED
   una vez a t=0.797 s, sin errores de checksum. Usuario: "Probado, en
-  fastboot"; sin comentario sobre la sensacion. Reporte
-  reportes/2026-12-28-tactil-dedos-apoyados-e112.md. Android restaurado
-  (boot E72, boot_completed=1 a los 18 s); cache con rootfs E112.
+  fastboot" y despues "mucho mejor, seguimos": confirma la mejora con dedos
+  apoyados. Reporte reportes/2026-12-28-tactil-dedos-apoyados-e112.md.
+  Android restaurado (boot E72, boot_completed=1 a los 18 s); cache con
+  rootfs E112.
 - Siguiente (E113): lag de libinput en el shell (29-54 ms en E110/E111): el
   backend renderiza y espera el page flip (drmoutput.rs wait_for_page_flip)
   en el hilo del bucle de eventos; sacar render/page flip del hilo o hacerlo

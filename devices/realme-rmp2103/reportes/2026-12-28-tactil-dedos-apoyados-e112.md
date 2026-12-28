@@ -55,9 +55,13 @@
 - dmesg: Product id 83102e, Firmware loaded 131072 bytes, FW reload OK,
   sensing enabled, input1; 0xED una vez a t=0.797 s (recarga de firmware);
   sin "Wrong event checksum" ni "Failed to read event stack".
-- Usuario: "Probado, en fastboot" tras la prueba; sin comentario sobre la
-  sensacion. Android restaurado (boot E72, boot_completed=1 a los 18 s);
-  cache con rootfs E112.
+- Android restaurado (boot E72, boot_completed=1 a los 18 s); cache con
+  rootfs E112.
+
+## Confirmacion del usuario (E112)
+- Tras la prueba el usuario dijo "Probado, en fastboot"; despues confirmo:
+  "mucho mejor, seguimos". La prueba con dedos apoyados quita los up/down
+  fantasma de E111.
 
 ## Siguiente (E113)
 - Lag de libinput en el shell (29-54 ms en E110/E111): el backend renderiza
