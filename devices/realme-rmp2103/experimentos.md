@@ -1653,6 +1653,7 @@ estan en `datos/`, fuera de git). Resumen:
 | E104 | 28-dic | CPU en performance (policy0 y policy6); probar GPU fija | CPU 1.8/2.0 GHz fijos; GPU sube a 950 MHz a los ~17 s y se queda; 35-46 C | si |
 | E105 | 28-dic | GPU min_freq=max_freq=950000000; quitar /lib/modules, /usr/share/X11 y weston | CPU performance, GPU fija a 950 MHz, 56 MiB libres; usuario: "muy fluida! genial". Se rompe xkbcommon | si |
 | E106 | 28-dic | 12 modulos de conectividad + penny-wmtd-init/hci-up/bt-test + /usr/share/X11/xkb + cheip-conn E106 | Wi-Fi: wlan0, up rc=0, iw scan rc=0 con 24 BSS de 10 SSIDs. BT: hci0, HCI 5.1, inquiry y LE scan OK. Aviso cosmetico dev_addr_check. xkbcommon restaurado, 29.4 MiB libres | si (driver) |
+| E109 | 28-dic | IIO simulado fijo a 90 grados + bind en /sys/bus/iio/devices + autorotate=1; Auto-rotate como interruptor manual | Logs: acelerometro en iio:device0, x=-1000 -> Some(90), screen at 90; al apagarse la pantalla -> 0. Sin confirmacion visual/tactil. Wi-Fi/BT sin probar | parcial |
 
 ### E97: lo que falta del tactil
 
@@ -1735,5 +1736,17 @@ estan en `datos/`, fuera de git). Resumen:
   (NM-MANAGED yes), nmcli rescan rc=0 y lista 28 redes; helper bt on rc=0 y
   controlador Powered yes. Pendiente probar conexion WPA y emparejamiento
   real. Reporte reportes/2026-12-28-wifi-bluetooth-e108.md.
-- Siguiente (E109): probar conexion Wi-Fi real y emparejamiento BT desde la
-  shell con E108; decidir rotacion manual o horizontal por defecto.
+- E109: horizontal por defecto sin recompilar cheip-shell. Se anade un IIO
+  simulado en /usr/share/cheip-rmp2103/iio/iio:device0 (x=-1000, y=0, z=0),
+  start-cheip.sh lo monta con bind sobre /sys/bus/iio/devices y siembra
+  autorotate=1 en /.local/share/cheip/data.json. Auto-rotate screen queda como
+  interruptor manual horizontal (on) / vertical (off). Logs: mount activo,
+  accelerometer at iio:device0, x -1000 -> Some(90), screen at 90, luego
+  screen at 0 al apagarse la pantalla por inactividad (~30 s). NM, BlueZ y
+  wpa_supplicant siguen vivos; wlan0 disconnected, sin conexiones NM ni BT
+  emparejados. El usuario no llego a probar orientacion, tactil, Wi-Fi ni BT
+  y dejo la tablet en fastboot. e2fsck limpio, 7229 bloques libres.
+  Reporte reportes/2026-12-28-orientacion-horizontal-e109.md. Android
+  restaurado (boot E72, boot_completed=1 a los 12 s); cache con rootfs E109.
+- Siguiente (E110): confirmar E109 en la tablet (horizontal, tactil,
+  Auto-rotate screen) y probar conexion Wi-Fi real y emparejamiento BT.

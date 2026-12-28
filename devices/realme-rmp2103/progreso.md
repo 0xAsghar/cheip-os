@@ -1,7 +1,7 @@
 # Progreso del port: realme Pad RMP2103
 
 Que he intentado en cada fase, que paso, que fallo y que queda. El detalle
-esta en `experimentos.md` (E1..E106) y en `reportes/` (un informe por
+esta en `experimentos.md` (E1..E109) y en `reportes/` (un informe por
 experimento desde E71). Las fotos estan en `evidencias/`.
 
 ## Fases
@@ -17,6 +17,7 @@ experimento desde E71). Las fotos estan en `evidencias/`.
 | Luz | E71..E92 | Secuencia de encendido del panel y brillo | Android 11 usa el brillo DCS del panel (0x51/0x52), no el SGM. Se anade LUT exponencial stock (max normal 3604) y las secuencias de deep sleep stock. Dos ciclos apagado/encendido limpios y la pantalla se ve | Hecho |
 | Cheip OS | E93..E99 | cheip-shell 0.6.42 sobre rootfs Alpine/Cheip aarch64 en `cache` y orientacion del tactil | La shell arranca, pinta a 1200x2000 y la escala 2 se ve bien. Teclas Volume y Power funcionan por evdev. El tactil llega a Slint (E97). E98 sincroniza el DTS con el arbol probado (quito el backlight SGM y anadio `regulator-va09`) y con `touchscreen-inverted-y` el eje vertical cuadra pero los destinos fallan. E99 anade `touchscreen-inverted-x`: el usuario confirma que el tactil funciona muy bien. La prueba iba con traza LD_PRELOAD y lector raw, que anaden lag. Wi-Fi/BT (MT6631) siguen sin driver | Cheip OS carga; pantalla y tactil funcionan |
 | Fluidez y red | E100..E108 | Quitar instrumentacion, cpufreq (E101), Panfrost (E102), libLLVM y femtovg (E103), CPU performance (E104), GPU fija 950 MHz (E105), Wi-Fi/BT driver (E106) y capa de usuario Wi-Fi/BT (E107-E108) | La fluidez pasa de software lento a GPU con CPU a tope: el usuario confirma "muy fluida! genial" en E103 y E105. E101 da cpufreq en dos dominios (schedutil); E102 da card0/card1 y renderD128. E106: `wlan0` sube, `iw scan` da 24 BSS de 10 SSIDs; `hci0`, HCI 5.1, inquiry y LE scan OK. E107 anade NetworkManager 1.58.1, BlueZ 5.88, dbus y doas/cheip-helper. E108 arregla el helper setuid de D-Bus y el helper bt: wlan0 pasa a disconnected (NM-MANAGED yes), `nmcli device wifi rescan` rc=0 y lista 28 redes; `helper bt on` rc=0 y controlador Powered yes. Queda probar conexion WPA y emparejamiento real | GPU y capa de red/BT funcionan; conexion real pendiente |
+| Orientacion | E109 | Poner horizontal por defecto sin recompilar cheip-shell: IIO simulado fijo a 90 y autorotate=1; Auto-rotate screen como interruptor manual | Logs: bind activo en /sys/bus/iio/devices, acelerometro en iio:device0, x=-1000 -> Some(90), screen at 90; al apagarse la pantalla por inactividad -> 0. Wi-Fi/BT siguen vivos sin conexion. Usuario no probo orientacion, tactil, Wi-Fi ni BT | Giro a 90 en logs; falta confirmacion visual y tactil |
 
 ## Que fallo y por que
 
@@ -56,15 +57,20 @@ experimento desde E71). Las fotos estan en `evidencias/`.
 - Autorotacion: Android usa el sensor hub SCP de MediaTek con firmware
   propietario (`scp1/scp2`, `/dev/gsensor`, nodos de sensores fuera del DT
   de i2c1). No hay driver mainline; la shell no encuentra acelerometro IIO.
+  E109 lo rodea con un IIO simulado fijo a 90 grados y `autorotate=1`; no es
+  autorotacion real.
+- E109 reutilizaba el inodo 12 (orphan file de E108) al construir con
+  `debugfs` y `e2fsck` borraba el arbol nuevo; se libero el inodo 12 en una
+  copia antes de `debugfs` y `e2fsck -fy` limpio solo ese bit.
 
 ## Que queda
 
-1. E109: probar conexion Wi-Fi real con contrasena y emparejamiento BT desde
-   la shell con E108 (SSID y clave se escriben en la tablet, no en el chat);
-   despues USB networking, carga, audio, suspend, camara e instalacion
-   estandar.
-2. Autorotacion: sin SCP no hay automatica; decidir rotacion manual o dejar
-   horizontal por defecto.
+1. E109: confirmar en la tablet horizontal, tactil y el interruptor
+   Auto-rotate screen; probar conexion Wi-Fi real con contrasena y
+   emparejamiento BT desde la shell (SSID y clave se escriben en la tablet,
+   no en el chat).
+2. Autorotacion automatica: sin driver SCP no hay; E109 deja horizontal por
+   defecto con interruptor manual, pendiente de confirmar.
 3. USB networking (el gadget ya enumera en el initramfs), carga (SGM41510 y
    WT6670F), audio, suspend y camara.
 4. Instalacion estandar de `install.json` con la imagen de sistema, que no se
@@ -73,7 +79,7 @@ experimento desde E71). Las fotos estan en `evidencias/`.
 
 ## Estado de la tablet
 
-Android restaurado tras E108 (boot E72, `boot_completed=1` a los 33 s); el
-cache conserva el rootfs E108 (7236 bloques libres, 28.3 MiB). Para volver a
+Android restaurado tras E109 (boot E72, `boot_completed=1` a los 12 s); el
+cache conserva el rootfs E109 (7229 bloques libres, 28.2 MiB). Para volver a
 Cheip OS: fastboot y flashear `work-e102/boot-rmp2103-e102.img` y
-`work-e108/cache-e108.img`.
+`work-e109/cache-e109.img`.
