@@ -1,7 +1,7 @@
 # Progreso del port: realme Pad RMP2103
 
 Que he intentado en cada fase, que paso, que fallo y que queda. El detalle
-esta en `experimentos.md` (E1..E99) y en `reportes/` (un informe por
+esta en `experimentos.md` (E1..E106) y en `reportes/` (un informe por
 experimento desde E71). Las fotos estan en `evidencias/`.
 
 ## Fases
@@ -16,6 +16,7 @@ experimento desde E71). Las fotos estan en `evidencias/`.
 | Tarjeta y otros | E37..E70 | Wi-Fi, Bluetooth, audio, carga, USB, I2C del SGM | El SGM37604A no contesta en I2C (varios buses, bit-bang, OCP, riel). La pantalla sigue negra porque el brillo no era por ahi. Wi-Fi/BT no tienen driver | Sin avance firme; se deja el SGM |
 | Luz | E71..E92 | Secuencia de encendido del panel y brillo | Android 11 usa el brillo DCS del panel (0x51/0x52), no el SGM. Se anade LUT exponencial stock (max normal 3604) y las secuencias de deep sleep stock. Dos ciclos apagado/encendido limpios y la pantalla se ve | Hecho |
 | Cheip OS | E93..E99 | cheip-shell 0.6.42 sobre rootfs Alpine/Cheip aarch64 en `cache` y orientacion del tactil | La shell arranca, pinta a 1200x2000 y la escala 2 se ve bien. Teclas Volume y Power funcionan por evdev. El tactil llega a Slint (E97). E98 sincroniza el DTS con el arbol probado (quito el backlight SGM y anadio `regulator-va09`) y con `touchscreen-inverted-y` el eje vertical cuadra pero los destinos fallan. E99 anade `touchscreen-inverted-x`: el usuario confirma que el tactil funciona muy bien. La prueba iba con traza LD_PRELOAD y lector raw, que anaden lag. Wi-Fi/BT (MT6631) siguen sin driver | Cheip OS carga; pantalla y tactil funcionan |
+| Fluidez y red | E100..E106 | Quitar instrumentacion, cpufreq (E101), Panfrost (E102), libLLVM y femtovg (E103), CPU performance (E104), GPU fija 950 MHz (E105) y Wi-Fi/BT (E106) | La fluidez pasa de software lento a GPU con CPU a tope: el usuario confirma "muy fluida! genial" en E103 y E105. E101 da cpufreq en dos dominios (schedutil); E102 da card0/card1 y renderD128. Wi-Fi: `wlan0` sube y `iw scan` devuelve 24 BSS de 10 SSIDs. BT: `hci0`, HCI 5.1, inquiry y LE scan OK. E105 rompio xkbcommon y E106 lo restaura. Queda la capa de usuario (NetworkManager/BlueZ/cheip-helper) para conectar desde la shell | GPU, Wi-Fi y BT funcionan a nivel driver; UI de red/BT pendiente |
 
 ## Que fallo y por que
 
@@ -34,24 +35,38 @@ experimento desde E71). Las fotos estan en `evidencias/`.
   `panel@0` y le faltaba `regulator-va09`). `compile-dts.sh` copia el DTS
   del repo encima: el repo debe ser la fuente de verdad y compararse con el DTB
   probado antes de flashear.
-- El lag de E99 es, con alta probabilidad, la instrumentacion de la prueba
-  (LD_PRELOAD escribiendo cada evento + dd del raw + sync). Falta medirlo en
-  limpio.
+- El lag de E99 era la instrumentacion (E100): sin traza desaparece, pero el
+  render por software seguia lento.
+- E102 fallo al abrir dri: faltaba `libLLVM.so.23.1` (lo pide
+  `libgallium-26.3.1.so`). E103 lo mete en `/usr/lib` y el shell usa
+  FemtoVG con GPU.
+- E105 quito `/usr/share/X11` y rompio xkbcommon (`rules/evdev`); E106
+  devuelve `/usr/share/X11/xkb`.
+- En E106 el driver gen4m antiguo asigna `dev->dev_addr` sin
+  `eth_hw_addr_set`; sale un WARN de `dev_addr_check` al subir `wlan0`, pero
+  sube y escanea igual.
+- El orden de modulos importa: `penny-wmtd-init` justo despues de `wmt_drv` y
+  antes de `mtk_stp_hci`/`wlan_drv_gen4m`.
+- Autorotacion: Android usa el sensor hub SCP de MediaTek con firmware
+  propietario (`scp1/scp2`, `/dev/gsensor`, nodos de sensores fuera del DT
+  de i2c1). No hay driver mainline; la shell no encuentra acelerometro IIO.
 
 ## Que queda
 
-1. E100: repetir E99 sin libreria de traza ni lector raw para confirmar que
-   desaparece el lag.
-2. USB networking (el gadget ya enumera en el initramfs), carga (SGM41510 y
-   WT6670F), Wi-Fi/BT (MT6631 sin driver mainline), audio, GPU (Mali-G52 /
-   Panfrost), suspend, rotacion y camara.
-3. Instalacion estandar de `install.json` con la imagen de sistema, que no se
+1. E107: capa de usuario Wi-Fi/BT en el rootfs (NetworkManager, BlueZ, dbus,
+   `doas` + `cheip-helper`) para que la UI de la shell liste redes, conecte y
+   controle el adaptador BT.
+2. Autorotacion: sin SCP no hay automatica; decidir rotacion manual o dejar
+   horizontal por defecto.
+3. USB networking (el gadget ya enumera en el initramfs), carga (SGM41510 y
+   WT6670F), audio, suspend y camara.
+4. Instalacion estandar de `install.json` con la imagen de sistema, que no se
    ha probado de principio a fin. El build aarch64 en la nube todavia no esta
    verde; las pruebas usan un rootfs local en `cache`.
 
 ## Estado de la tablet
 
-Android restaurado tras E99 (boot E72, `boot_completed=1`); el cache conserva
-el rootfs E99 (sin boot E99). Para volver a Cheip OS: fastboot y flashear
-`work-e99/boot-rmp2103-e99.img`. El cache solo se toca si se quiere cambiar el
-rootfs o la instrumentacion.
+Android restaurado tras E106 (boot E72, `boot_completed=1` a los 31 s); el
+cache conserva el rootfs E106 (7526 bloques libres, 29.4 MiB). Para volver a
+Cheip OS: fastboot y flashear `work-e102/boot-rmp2103-e102.img` y
+`work-e106/cache-e106.img`.

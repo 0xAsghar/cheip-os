@@ -1646,6 +1646,13 @@ estan en `datos/`, fuera de git). Resumen:
 | E97 | 27/28-dic | Traza v3 (reloj ms, ioctl DRM, hilos, snapshots) + escala 2; logs NO extraidos | Cheip OS carga; el menu de reiniciar/apagar se cierra tocando -> el toque llega a Slint; la lectura del tactil empieza por el lado USB-C (abajo) y el otro extremo no responde. Hipotesis: eje Y invertido (`touchscreen-inverted-y`) | instrumentacion |
 | E98 | 28-dic | Logs E97 recuperados; DTS sincronizado (sin backlight SGM, con regulator-va09) + `touchscreen-inverted-y` | E97: 224 ev/215 xy, identidad raw/2. E98: pantalla negra por DTS viejo. E98b: se ve Cheip OS; tactil "algo" pero destinos falsos (X 17..1165, Y 158..1979, 35 toques) | si (DTS sincronizado) |
 | E99 | 28-dic | `touchscreen-inverted-x` + `touchscreen-inverted-y` en el nodo tactil | Usuario: "el tactil ahora mejoro bastante diria que ya funciona muy bien"; lag, sin wifi ni BT. Logs: 137 ev/82 xy, 53 toques, X 67..1180, Y 13..1989, gestos coherentes | si |
+| E100 | 28-dic | Prueba limpia sin traza LD_PRELOAD ni lector raw | El lag de E99 era la instrumentacion; aun se nota lento con render por software. loadavg 0.00, sin errores | si |
+| E101 | 28-dic | proc-supply en cci y cpu0..cpu7 (vproc12/vproc11) en DTS y patch 0007 | mediatek-cpufreq crea policy0 (500 MHz..1.8 GHz) y policy6 (850 MHz..2.0 GHz) con schedutil | si |
+| E102 | 28-dic | `&gpu { mali-supply = <&mt6358_vgpu_reg>; status = "okay"; }` en DTS y patch 0007 | Panfrost registra card0/card1 y renderD128; femtovg falla por falta de libLLVM.so.23.1 | parcial |
+| E103 | 28-dic | Anadir libLLVM.so.23.1 al rootfs | cheip-shell usa FemtoVG OpenGL, renderer GPU; usuario: "muy fluida! genial" | si |
+| E104 | 28-dic | CPU en performance (policy0 y policy6); probar GPU fija | CPU 1.8/2.0 GHz fijos; GPU sube a 950 MHz a los ~17 s y se queda; 35-46 C | si |
+| E105 | 28-dic | GPU min_freq=max_freq=950000000; quitar /lib/modules, /usr/share/X11 y weston | CPU performance, GPU fija a 950 MHz, 56 MiB libres; usuario: "muy fluida! genial". Se rompe xkbcommon | si |
+| E106 | 28-dic | 12 modulos de conectividad + penny-wmtd-init/hci-up/bt-test + /usr/share/X11/xkb + cheip-conn E106 | Wi-Fi: wlan0, up rc=0, iw scan rc=0 con 24 BSS de 10 SSIDs. BT: hci0, HCI 5.1, inquiry y LE scan OK. Aviso cosmetico dev_addr_check. xkbcommon restaurado, 29.4 MiB libres | si (driver) |
 
 ### E97: lo que falta del tactil
 
@@ -1695,4 +1702,28 @@ estan en `datos/`, fuera de git). Resumen:
   Bluetooth siguen sin driver mainline (MT6631).
 - Android restaurado despues (boot E72, boot_completed=1 a los 31 s); cache
   con rootfs E99.
-- Siguiente (E100): prueba limpia sin instrumentacion para confirmar el lag.
+- E100 confirmo que el lag de E99 era la instrumentacion, pero el render por
+  software seguia lento.
+- E101 (DTS): proc-supply en cci/cpus -> cpufreq con schedutil en dos
+  dominios. E102 (DTS): Panfrost con mali-supply; el shell ya elige
+  linuxkms-femtovg si existe /dev/dri/renderD128.
+- E103: libLLVM.so.23.1 -> femtovg GPU, usuario "muy fluida! genial".
+- E104: CPU performance. E105: GPU fija 950 MHz y recorte de rootfs (rompio
+  xkbcommon); "muy fluida! genial" confirmado.
+- E106: Wi-Fi y BT a nivel driver/firmware. Secuencia: insmod rfkill cfg80211
+  pennyos_shim btif wmt_drv -> penny-wmtd-init -> insmod ecc kpp ecdh_generic
+  bluetooth mtk_stp_hci wmt_chrdev_wifi wlan_drv_gen4m -> penny-hci-up ->
+  penny-bt-test -> echo 1 > /dev/wmtWifi -> wlan0 -> up -> iw scan. hci0 con
+  BD_ADDR 00:00:46:76:63:01, HCI 5.1, inquiry/LE ok; wlan0 MAC
+  00:08:22:78:c5:fb, 24 BSS de 10 SSIDs. Aviso cosmetico dev_addr_check por
+  el driver gen4m antiguo (no usa eth_hw_addr_set). xkb restaurado en
+  /usr/share/X11/xkb; 7526 bloques libres.
+- Autorotacion: Android usa el sensor hub SCP de MTK con firmware
+  propietario (scp1/scp2, /dev/gsensor, sin nodos en i2c1 del DT vivo). No
+  hay driver mainline; cheip-shell no encuentra acelerometro IIO. Pendiente
+  decidir rotacion manual o horizontal por defecto.
+- Logs: work-e100..work-e106/logs. Reportes en reportes/ (E100..E106 y
+  autorotacion). Android restaurado tras E106 (boot E72, boot_completed=1 a
+  los 31 s); el cache conserva el rootfs E106 (29.4 MiB libres).
+- Siguiente (E107): capa de usuario Wi-Fi/BT (NetworkManager, BlueZ, dbus,
+  doas + cheip-helper) sobre cache-e106 para que la UI de la shell conecte.

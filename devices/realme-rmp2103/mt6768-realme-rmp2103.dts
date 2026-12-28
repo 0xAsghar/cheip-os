@@ -613,3 +613,48 @@
  * 0x4d010000 (0xe0000 bytes) como "pstore" y su chequeo de conflictos
  * (reserved_memory_conflict_check) es fatal si el DTB la repite.
  * Registro de logs por pstore_blk a la particion expdb (cmdline). */
+
+/* E101: suministros de CPU y CCI para que probe mediatek-cpufreq
+ * (igual que mt6768-xiaomi-merlin.dts). cluster0 (A55) usa vproc12;
+ * cluster1 (A75) usa vproc11. */
+&cci {
+	proc-supply = <&mt6358_vproc12_reg>;
+};
+
+&cpu0 {
+	proc-supply = <&mt6358_vproc12_reg>;
+};
+
+&cpu1 {
+	proc-supply = <&mt6358_vproc12_reg>;
+};
+
+&cpu2 {
+	proc-supply = <&mt6358_vproc12_reg>;
+};
+
+&cpu3 {
+	proc-supply = <&mt6358_vproc12_reg>;
+};
+
+&cpu4 {
+	proc-supply = <&mt6358_vproc12_reg>;
+};
+
+&cpu5 {
+	proc-supply = <&mt6358_vproc12_reg>;
+};
+
+&cpu6 {
+	proc-supply = <&mt6358_vproc11_reg>;
+};
+
+&cpu7 {
+	proc-supply = <&mt6358_vproc11_reg>;
+};
+
+/* E102: GPU Mali-G52 con Panfrost. Suministro vgpu del mt6358 (como merlin). */
+&gpu {
+	mali-supply = <&mt6358_vgpu_reg>;
+	status = "okay";
+};

@@ -3,8 +3,14 @@
 Cheip OS runs on my realme Pad RMP2103. The shell starts, the panel lights up,
 brightness and the hardware keys work. Touch works after setting
 `touchscreen-inverted-y` (E98) and `touchscreen-inverted-x` (E99) in the
-touch node. Anything listed in `works` in `device.json` is something I
-saw on this tablet; everything else is in `missing`.
+touch node. After E100 to E105 the shell runs on the Mali-G52 GPU (Panfrost
+and femtovg) with CPU and GPU clocks raised, and it feels smooth. Wi-Fi and
+Bluetooth (MT6631) bring up `wlan0` and `hci0` and scan in E106, but the
+rootfs still lacks the user-space layer (NetworkManager, BlueZ, cheip-helper).
+Auto-rotation is not available: the sensors sit behind MediaTek's SCP sensor
+hub with proprietary firmware and no mainline driver. Anything listed in
+`works` in `device.json` is something I saw on this tablet; everything else
+is in `missing`.
 
 ## The tablet
 
@@ -21,7 +27,7 @@ saw on this tablet; everything else is in `missing`.
 | Touch | Himax HX83102E (noflash) on SPI2, `himax,hx83102e_nf`. The vendor `gt9886` firmware files do not match the live device tree |
 | Charging | SGM41510 on i2c5 0x6b, WT6670F USB PD on i2c7 0x37 |
 | PMIC | mt6358 |
-| Wi-Fi / Bluetooth | MediaTek MT6631, no mainline driver |
+| Wi-Fi / Bluetooth | MediaTek MT6631; works with the vendor gen4m and WMT modules ported in E106, user-space layer pending |
 | Stock | Android 11, build `RMP2103_11_A.18`, kernel 4.14.186 |
 | Bootloader | Unlocked (verified boot orange), rooted with Magisk v31.1 on a patched `boot` |
 
@@ -37,10 +43,22 @@ I read these values from the tablet with root and adb.
   stock exponential LUT (max normal 3604). Off and on follow the stock Android
   11 deep sleep sequences; two off/on cycles ran clean.
 - **Cheip OS shell**: cheip-shell 0.6.42 on an Alpine 3.25 aarch64 rootfs in
-  the `cache` partition (400 MB, ext4), with
-  `SLINT_BACKEND=linuxkms-software`, `LIBSEAT_BACKEND=noop` and
+  the `cache` partition (400 MB, ext4), with `LIBSEAT_BACKEND=noop` and
   `SLINT_SCALE_FACTOR=2` (600 x 1000 logical pixels). The menu fits well at
-  scale 2.
+  scale 2. Since E103 and E105 it renders with `linuxkms-femtovg` on the GPU,
+  with CPU in `performance` and the GPU fixed at 950 MHz; the user called it
+  "muy fluida! genial".
+- **GPU**: Mali-G52 MC2 with Panfrost (E102), supply `mt6358_vgpu_reg`, plus
+  `libLLVM.so.23.1` for Mesa gallium.
+- **CPU frequency**: mediatek-cpufreq probes once the CPU and CCI nodes have
+  `proc-supply` (E101).
+- **Wi-Fi and Bluetooth (driver level)**: E106 loads twelve vendor modules
+  and the `/etc/penny-*` tools from `/etc/cheip-conn.sh`. `wlan0` comes up
+  with MAC `00:08:22:78:c5:fb` and `iw scan` lists 24 BSS from 10 networks;
+  `hci0` reports HCI 5.1, BD_ADDR `00:00:46:76:63:01` and answers inquiry and
+  LE scan. A cosmetic `dev_addr_check` warning appears on `wlan0 up`. The
+  shell UI still cannot connect because NetworkManager, BlueZ and
+  `cheip-helper` are not in the rootfs (E107).
 - **Hardware keys**: Volume + and Volume - show the volume HUD. Holding Power
   for 600 ms opens the power menu (Power off, Restart, Lock, Screenshot).
 - **Touch**: the driver loads `FW_HX83102E_TXD.bin` and enables sensing. The
@@ -51,8 +69,8 @@ I read these values from the tablet with root and adb.
 
 ## What I tried
 
-`experimentos.md` has the full log (E1 to E99), `reportes/` has the reports
-for E71 to E99, and `progreso.md` summarizes each phase, what failed and what
+`experimentos.md` has the full log (E1 to E106), `reportes/` has the reports
+for E71 to E106, and `progreso.md` summarizes each phase, what failed and what
 is left.
 
 - Boot bring-up (E1 to E36): lk checks the boot header and applies the dtbo
@@ -72,8 +90,17 @@ is left.
   did not. E99 added `touchscreen-inverted-x`; the user then reported that
   touch works well. The driver calls `touchscreen_report_pos()`, which
   honours those properties.
-- Next (E100): repeat E99 without the trace library and the raw event reader
-  to check the lag, then USB networking and the standard install.
+- Smoothness (E100 to E105): E100 confirmed the E99 lag was the tracing. E101
+  added `proc-supply` to the CPU/CCI nodes so cpufreq works; E102 enabled
+  Panfrost with `mali-supply`; E103 added `libLLVM.so.23.1` so femtovg renders
+  on the GPU; E104 set the CPU governor to `performance`; E105 pinned the GPU
+  at 950 MHz and trimmed the rootfs. The user confirmed it feels smooth.
+- Connectivity (E106): ported the vendor connectivity modules and `/etc/penny-*`
+  helpers. Load order matters: `penny-wmtd-init` right after `wmt_drv`, then
+  the Bluetooth and WLAN modules. Wi-Fi scans and HCI responds. `xkb` was
+  restored after E105. Auto-rotation remains out of reach (SCP sensor hub).
+- Next (E107): user-space Wi-Fi/Bluetooth layer for the shell UI, then USB
+  networking and the standard install.
 
 ## Install
 
