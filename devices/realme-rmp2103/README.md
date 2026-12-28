@@ -1,394 +1,140 @@
 # realme Pad (RMP2103)
 
-**Status: Cheip OS boots on the tablet and the shell runs (E93..E97,
-2026-12-27). Bootloader unlocked, tablet rooted, mainline kernel boots
-(E11..E70). Display and DCS backlight work (E84..E92); the Himax HX83102E
-touch driver loads its firmware and delivers real touches through libinput
-(E78..E96). Open: touch mapping/orientation (E97: the touch is read from the
-USB-C edge and the other end does nothing; a tap closes the power-menu
-scrim, so Touch reaches Slint; leading cause is the Y axis orientation).
-Wi-Fi/BT, charging, audio, suspend and GPU are not done. The port lives in
-`device-realme-rmp2103/`, `pmaports/linux-realme-rmp2103/` and `build.sh`;
-the journey is in `experimentos.md` and the per-experiment reports in
-`reportes/`.**
+I have Cheip OS running on my realme Pad RMP2103. The shell starts, the screen
+lights up, brightness works and the hardware keys work. Touch does not work in
+the interface yet: the driver reads my finger and libinput delivers the events,
+but the coordinates arrive flipped. Everything under `works` in `device.json`
+is something I saw on this tablet. Everything else stays in `missing`.
+
+## The tablet
 
 | | |
 |---|---|
-| Model | RMP2103 (LTE). RMP2102 is the Wi-Fi one: its codename is `realme-rmp2102` |
-| Product | RMP2103EEA (Europe, `EUEX`) |
-| Internal device | RE54C1L1 (Realme's name, from `ro.product.device`) |
-| SoC | MediaTek **MT8786V/CA**, MT6768 platform, `ro.board.platform=mt6768`, hardware revision 11 |
-| CPU | 2x Cortex-A75 + 6x Cortex-A55 |
-| GPU | ARM Mali-G52 MC2 (Bifrost), Panfrost in mainline |
+| Model | realme Pad RMP2103 (LTE). The Wi-Fi model is RMP2102 and will use codename `realme-rmp2102` |
+| Product | RMP2103EEA (Europe, EUEX) |
+| Device name | RE54C1L1 |
+| SoC | MediaTek MT8786V/CA, MT6768 platform |
+| CPU / GPU | 2x Cortex-A75 + 6x Cortex-A55 / Mali-G52 MC2 (Panfrost in mainline) |
 | RAM / storage | 4 GB / 64 GB eMMC |
-| Screen | 10.4", **1200 x 2000 at 60 Hz**, one mode only, density 240 |
-| Panel | **Himax HX83**, stock name `hx83_hdp_dsi_vdo_txd`, **video mode** |
-| Touch | **Himax HX83102E** (noflash), TDDI on SPI2 (`himax,hx83102e_nf`); confirmed in the live DT/sysfs, not Goodix |
-| Charging | **SGM41510** (i2c 5-0x6b) + **WT6670F** USB PD (i2c 7-0x37) |
-| PMIC | **mt6358** (regulators, fuel gauge, audio codec) |
-| Wi-Fi / BT | MediaTek **MT6631**, no mainline driver |
-| Stock | Android 11, build `RMP2103_11_A.18`, kernel 4.14.186, `super` dynamic partitions, AVB 1.1 |
-| Bootloader | **unlocked** (`unlocked=yes`, `ro.boot.flash.locked=0`, verified boot `orange`) |
-| Root | **Magisk v31.1** on a patched `boot`, written over BROM on 13-Dec (that BROM came from the boot loop) |
+| Screen | 10.4 inch, 1200 x 2000 at 60 Hz |
+| Panel | Himax HX83, stock name `hx83_hdp_dsi_vdo_txd`, video mode |
+| Touch | Himax HX83102E (noflash) on SPI2, `himax,hx83102e_nf`. The vendor `gt9886` firmware files do not match the live device tree |
+| Charging | SGM41510 on i2c5 0x6b, WT6670F USB PD on i2c7 0x37 |
+| PMIC | mt6358 |
+| Wi-Fi / Bluetooth | MediaTek MT6631, no mainline driver |
+| Stock | Android 11, build `RMP2103_11_A.18`, kernel 4.14.186 |
+| Bootloader | Unlocked (verified boot orange), rooted with Magisk v31.1 on a patched `boot` |
 
-## Hardware confirmed on the tablet
+I read these values from the tablet itself with root and adb, not from a spec
+sheet.
 
-Read with root on 2026-12-14, not guessed:
+## What works
 
-- Panel: `lcd_name= hx83_hdp_dsi_vdo_txd` in `/proc/cmdline`, plus
-  `[KERNEL/LCM] esdcheck_cmdq,HX83` in `dmesg`. **Video mode**, not command mode.
-- Touch: every touch firmware in `/vendor/firmware` belongs to the `gt9886` family
-  (21 files, no other vendor). Corrected later (E78+): the live DT and sysfs on
-  the tablet say the touch is a Himax HX83102E (noflash) on SPI2
-  (`himax,hx83102e_nf`, see `kernel/0006` and `kernel/0007`).
-- Charging: `sgm41510_set_mivr` and `sgm41510_kick_wdt` in `dmesg` for the charger;
-  `wt6670f_dump_register` for the PD controller. `z350`, `bq25890h` and `sy6974`
-  are declared in the stock tree but stay silent.
-- Speaker amps `aw881xx` (0x34..0x37) and `aw883xx` (0x38..0x41) on i2c6.
-- NFC on i2c3 0x08, proximity sensor `aw9610x`.
+- **Boot**: mainline kernel 7.4.0-rc6-next boots from the `boot` partition. lk
+  starts it directly, there is no lk2nd. The boot image is `boot.img`; the board
+  DTB and the patches in `kernel/` are inside it.
+- **Display**: panel Himax HX83 at 1200 x 2000, 60 Hz.
+- **Backlight**: brightness goes through the panel DCS commands 0x51 and 0x52
+  with the stock exponential LUT (max normal 3604). Off and on follow the stock
+  Android 11 deep sleep sequences; I ran the cycle twice and both went clean.
+- **Cheip OS shell**: cheip-shell 0.6.42 on an Alpine 3.25 aarch64 rootfs in the
+  `cache` partition (400 MB, ext4), with `SLINT_BACKEND=linuxkms-software`,
+  `LIBSEAT_BACKEND=noop` and `SLINT_SCALE_FACTOR=2` (600 x 1000 logical pixels).
+  I looked at the menu on the tablet with scale 2 and it fits well.
+- **Hardware keys**: Volume + and Volume - show the volume HUD. Holding Power
+  for 600 ms opens the power menu (Power off, Restart, Lock, Screenshot).
+- **Touch input path**: the driver loads `FW_HX83102E_TXD.bin` and enables
+  sensing. libinput opens the device and receives real Touch DOWN, UP and MOTION
+  events at 600 x 1000. A tap closes the full-screen power menu scrim, so Touch
+  reaches Slint and runs its callbacks. The mapping is still wrong: the touch is
+  read starting at the USB-C edge and the far end does nothing. Because of that
+  touch stays in `missing`.
 
-Dumps: `backups/realme Pad RMP2103/datos/2026-12-14-root/`
-(`dmesg.txt`, `cmdline.txt`, `i2c-devices.txt`, `input-dev.txt`).
+## What I tried
 
-## Device tree
+The full log is in `experimentos.md` (E1 to E97) and the per experiment reports
+for E71 to E97 are in `reportes/`. `progreso.md` has a short summary of what I
+tried, what happened, what failed and what is left.
 
-`mt6768-realme-rmp2103.dts` **compiles clean** with `dtc`: a 54 KB DTB on
-2026-12-14. It has never booted on the tablet. It was built from three real
-sources:
-
-1. the stock tree of this tablet, `dtbo.img` → `tools/dtbo-split.py` and
-   `tools/dtb-a-dts.py` → `backups/realme Pad RMP2103/dts/fabrica.dts`;
-2. `mt6768-mainline/linux`, branch **`cleanup`**: `mt6768.dtsi` and
-   `mt6768-realme-monet.dts` (realme C3, same mt6358 PMIC);
-3. the tablet itself, read with root.
-
-Everything still guessed is marked `TODO` and left `status = "disabled"`, so a
-wrong value cannot break a boot: panel, touch, SGM41510, WT6670F, speaker amp,
-backlight and microSD (7 nodes). Enabled: eMMC, USB, fuel gauge, PMIC rails and
-the buttons.
-
-### Compiling the DTS
-
-`./compile-dts.sh` does everything: copies the file into the kernel tree,
-preprocesses it with `cpp`, compiles it with `dtc`, and then checks the result
-with `fdtget` (model, compatible, and the status of the nine nodes that matter).
-
-```sh
-cd devices/realme-rmp2103
-./compile-dts.sh                      # writes /tmp/rmp2103.dtb
-KERNEL_TREE=~/otro ./compile-dts.sh   # different kernel tree
-OUT=./rmp2103.dtb ./compile-dts.sh    # different output
-```
-
-The script needs `cpp`, `dtc` and `fdtget` (package `device-tree-compiler`). If
-the kernel tree is missing it prints the commands to download it. Exit code 0
-means every check passed; anything else prints `FALLO` lines with the reason.
-
-One warning remains, and it comes from `mt6768.dtsi` itself
-(`graph_child_address` in `syscon@14000000`), not from this file.
-
-## What we start from
-
-- [mt6768-mainline/linux](https://github.com/mt6768-mainline/linux): mainline
-  with MT6768 patches, packaged in postmarketOS as
-  `linux-postmarketos-mediatek-mt6768` (6.16). Has `mt6768.dtsi`, `mmc0`, `mmc1`,
-  `usb`, `dsi0`, Mali, efuse, pinctrl.
-- Panel driver to adapt: `panel-himax-hx83102.c` in that tree is **video mode**
-  and already drives 1200-wide panels. Our panel needs one new entry there.
-- Touch: mainline has `goodix` and `novatek-nvt-ts`, neither of them ours: the
-  touch is a Himax HX83102E (SPI2, no flash), added as
-  `kernel/0006-input-touchscreen-himax-hx83102e.patch`; its firmware
-  `FW_HX83102E_TXD.bin` is loaded from the initramfs.
-- [mt6768-mainline/u-boot](https://github.com/mt6768-mainline/u-boot): second
-  stage loaded by MediaTek `lk`.
-- Fuel gauge `mt6358-gauge.c` exists. The SGM41510 charger and the WT6670F PD
-  controller have no driver: charging is the second big job after Wi-Fi.
-
-## Partitions that matter (from `/dev/block/by-name`)
-
-| Partition | Node |
-|---|---|
-| boot | `mmcblk0p39` |
-| vendor_boot | `mmcblk0p40` |
-| dtbo | `mmcblk0p41` |
-| recovery | `mmcblk0p1` |
-| super (system, vendor, product) | `mmcblk0p44` |
-| userdata | `mmcblk0p46` |
-| vbmeta / _system / _vendor | `mmcblk0p10` / `p11` / `p12` |
-| lk / lk2 | `mmcblk0p37` / `mmcblk0p38` |
-| md1img (modem firmware) | `mmcblk0p29` |
-| nvram / nvdata / nvcfg | `mmcblk0p25` / `p16` / `p15` |
-| persist | `mmcblk0p17` |
-| proinfo / protect1 / protect2 | `mmcblk0p22` / `p18` / `p19` |
-| expdb (last boot log) | `mmcblk0p8` |
-
-## Order of work
-
-1. Compile the draft DTS and boot plain postmarketOS, console only. *(done: E16..E36)*
-2. Display (panel Himax HX83 + DCS backlight), then touch (Himax HX83102E driver
-   and firmware). *(display/backlight done: E84..E92; touch input done: E78..E96;
-   touch orientation open: E97+)*
-3. USB networking and storage.
-4. Battery and charging (SGM41510 driver, or run without charging).
-5. Wi-Fi (MT6631: no driver, so a USB dongle at first).
-6. GPU (Mali-G52, Panfrost).
-7. Rotation, Bluetooth, audio.
-8. Suspend.
-9. Cheip OS shell on top, aarch64. *(shell runs: E93..E97)*
-
-## Getting in, and getting back
-
-- **fastboot is the door that works.** `fastboot getvar` reports
-  `unlocked: yes`, `secure: no`, `partition-size:boot: 2000000`. So
-  `fastboot flash boot` is allowed, and `adb reboot bootloader` gets there.
-- **BROM does not open with the buttons on this unit.** Hold Vol+ and Vol- and
-  plug the cable and you get the `lk` boot menu, not `0E8D:0003`. A USB watcher
-  never saw that ID. `fastboot oem reboot-edl` answers `unknown command`.
-  The BROM session we used on 13-Dec appeared because the tablet was in a boot
-  loop, not because of the keys. So `mtkclient` cannot be used here today.
-- Back to stock: `fastboot flash boot` with
-  `backups/realme Pad RMP2103/particiones/firmware-A.05/boot.img`, or `dd` from
-  Android with root. After the Cheip OS tests the `cache` partition is written
-  too: restore it with `backups/realme Pad RMP2103/respaldos-e70/cache-antes-e70.img`
-  when Android needs it.
+- Boot bring-up (E1 to E36): lk checks the boot header and applies the dtbo
+  overlays, so the DTS needed the symbols and reserved memory that lk expects. I
+  removed the ramoops conflict, got the USB serial gadget, the eMMC, pstore logs
+  in `expdb`, DSI and OVL, and then the panel and backlight.
+- Display and backlight (E71 to E92): the stock firmware sets brightness through
+  the panel DCS 0x51. The SGM37604A never answered on I2C, so I dropped it and
+  used the panel backlight instead. Off/on follows the stock deep sleep
+  sequences.
+- Touch (E78 to E97): I wrote the Himax HX83102E driver, put its firmware in the
+  initramfs, traced libinput with an LD_PRELOAD library and measured the
+  transformed coordinates. E97 showed that a tap reaches Slint through the
+  power menu scrim. The E97 logs stayed in the tablet cache and I have not
+  extracted them yet.
+- Next (E98): recover those logs (restore only Android boot, read the cache),
+  run a controlled orientation test, and try `touchscreen-inverted-y` in the
+  touch node of the DTS. If that is not it, try `touchscreen-inverted-x` or
+  `touchscreen-swapped-x-y`. The driver uses `touchscreen_report_pos()`, which
+  already honours those properties.
 
 ## Install
 
-Steps are in `install.json` (fastboot: write `boot.img` to `boot` and the
-system image to `userdata`; to go back, write the stock boot image from your
-backup). This model has no lk2nd: the realme `lk` starts mainline Linux
-directly from the `boot` partition with `fastboot flash boot boot.img` (see
-`kernel/README.md`).
+These are the steps I ran on my tablet. Back up first. They replace the contents
+of `boot` and `cache`; if you lose the stock images you lose the way back to
+Android. I keep my stock `boot.img` and `cache.img` from before the tests.
 
-Status of this hook (2026-12-28): **draft, not tested end to end**. Cheip OS was
-booted by writing an Alpine/Cheip aarch64 rootfs to the `cache` partition
-(400 MB, ext4) and the boot image to `boot` (E93..E97). The standard flash of
-the system image from `install.json` has not been tried yet, and the cloud
-`Port images` workflow does not build the aarch64 packages yet. Always keep the
-stock `boot` and `cache` images from your own backup to return to Android.
+1. Unlock the bootloader and keep a copy of the stock `boot` and `cache`
+   images somewhere safe.
+2. `adb reboot bootloader`
+3. `fastboot flash boot boot.img`
+   The boot image for this port is called `boot.img`.
+4. `fastboot flash cache cache.img`
+   In my tests this was a 400 MB ext4 image with the Alpine/Cheip aarch64 rootfs
+   and cheip-shell, built locally. The cloud "Port images" workflow does not
+   build the aarch64 Cheip packages yet.
+5. `fastboot reboot`
 
-## postmarketOS port (2026-12-20)
+To go back to Android, flash the stock boot and cache images again:
+
+```sh
+fastboot flash boot stock-boot.img
+fastboot flash cache stock-cache.img
+fastboot reboot
+```
+
+The userdata install in `install.json` (`fastboot flash userdata
+realme-rmp2103.img`) has not been tested end to end. I keep it there as the
+standard install for later. This model has no lk2nd: the realme lk starts the
+kernel from `boot` directly.
+
+## Kernel
+
+The kernel is mainline 7.4.0-rc6 from mt6768-mainline/linux, pinned to commit
+`3691632d783d102dda1b201378ad84b2cc276d45`. The tarball of that commit has
+sha512 `b741a3ff56b45f6f818be7f0cacab50f20dd3ffe637d6392731094dab06b212173dad337a65d11100b318df564b014deca024327fc5e9a43c6cbc037f74dad54`.
+`build.sh` fetches that exact commit, checks the sha512 before building, adds
+the seven patches in `kernel/` and the config in
+`kernel/config-realme-rmp2103.aarch64`. The same hash is written in
+`kernel/README.md` and in the APKBUILD.
+
+## Layout
 
 | Part | Where |
 |---|---|
 | Device package | `device-realme-rmp2103/` (`deviceinfo`, `kernel-cmdline.conf`, `APKBUILD`) |
-| Kernel package | `pmaports/linux-realme-rmp2103/APKBUILD`: mt6768-mainline/linux pinned at `3691632d783d102dda1b201378ad84b2cc276d45` (7.4.0-rc6) + `kernel/*.patch` + `kernel/config-realme-rmp2103.aarch64` |
-| Build script | `build.sh <pmaports-dir> <repo-dir>`: copies both packages into pmaports, runs `pmbootstrap checksum` and `pmbootstrap build --arch aarch64 linux-realme-rmp2103 device-realme-rmp2103` |
-| Board DTS | `kernel/0007-arm64-dts-mediatek-add-realme-rmp2103.patch` (from `mt6768-realme-rmp2103.dts` and its lk-compat dtsi) |
-
-How it is built (as `docs/PORT-WITH-CLAUDE.md` says, in the cloud): in the fork,
-GitHub Actions, workflow **Port images** with `devices=realme-rmp2103`. It builds
-the Cheip OS aarch64 packages, the kernel package, the device package, runs
-`pmbootstrap install` and puts `realme-rmp2103-boot.img` and
-`realme-rmp2103.img` in the `ports` pre-release.
-
-Boot image: `deviceinfo_bootimg_custom_args` adds `--header_version 2 --dtb
-/boot/dtbs/mediatek/mt6768-realme-rmp2103.dtb`; `kernel-cmdline.conf` carries
-`bootopt=64S3,32N2,64N2` and the pstore options. USB network function: `rndis.usb0`
-(USB gadget NCM/RNDIS/serial are built into the kernel config).
-
-## Cheip OS on the tablet (E93..E97, 2026-12-27)
-
-Cheip OS shell 0.6.42 runs on the tablet over an Alpine 3.25 aarch64 rootfs with
-the Cheip OS shell, placed in the `cache` partition (400 MB, ext4). The boot
-image carries the kernel (7.4.0-rc6-next + the 7 patches), the board DTB and an
-initramfs with `FW_HX83102E_TXD.bin`; `/etc/cheip-conn.sh` is the `::sysinit:`
-script that starts udev, seatd and `cheip-shell`. Full reports per experiment
-are in `reportes/`, photos of the screen in `evidencias/`; raw logs stay in
-`datos/` (not in git).
-
-- **Display and backlight (E84..E92)**: panel Himax HX83 driven by
-  `panel-himax-hx83102` (`realme,rmp2103-hx83`); brightness goes through the
-  panel DCS backlight (0x51 set / 0x52 get, max 4095, stock exponential LUT,
-  max normal 3604) and not through the SGM37604A. Off/resume follow the stock
-  Android 11 deep-sleep sequences (E91/E92). Image at 1200x2000, 60 Hz.
-- **Shell and scale (E93, E96)**: `SLINT_BACKEND=linuxkms-software`,
-  `LIBSEAT_BACKEND=noop`, `SLINT_SCALE_FACTOR=2` (1200x2000 physical,
-  600x1000 logical). Without the scale the shell used `w/360 = 3.33333` and
-  everything was huge; scale 2 was confirmed visually by the user.
-- **Hardware keys (E96)**: Volume +/- and Power are read by `shell/src/keys.rs`
-  straight from evdev (`event0`), not through libinput. Volume +/- show the
-  volume HUD; a 600 ms Power press opens the power menu (Power off / Restart /
-  Lock / Screenshot).
-- **Touch (E78..E97)**: Himax HX83102E (SPI2, no flash) driven by
-  `kernel/0006-input-touchscreen-himax-hx83102e.patch`; udev tags it
-  `ID_INPUT_TOUCHSCREEN=1`, libinput opens `event1`, and Touch events
-  (DOWN/UP/MOTION) plus `x/y_transformed` at 600x1000 arrive with values inside
-  range (E95/E96). E97: touching the screen closes the full-screen power-menu
-  scrim, so Touch reaches Slint and runs callbacks. **Open**: the mapping looks
-  flipped in Y (the user reads touches starting at the USB-C edge and the far end
-  does nothing); the touch node in patch 0007 has no `touchscreen-inverted-*`
-  property while the driver uses `touchscreen_report_pos()`. Next (E98):
-  recover the E97 logs from the cache, do a controlled orientation test, and try
-  `touchscreen-inverted-y` (then `inverted-x` / `swapped-x-y`).
-- **Not done**: Wi-Fi/BT (MT6631), charging (SGM41510/WT6670F), audio, suspend,
-  GPU (Mali-G52/Panfrost), and the cloud CI build of the aarch64 packages.
+| Kernel package | `pmaports/linux-realme-rmp2103/APKBUILD` |
+| Kernel patches and config | `kernel/` |
+| Build script | `build.sh <pmaports-dir> <repo-dir>` |
+| Device data | `device.json`, `install.json` |
+| Board DTS | `mt6768-realme-rmp2103.dts`, `mt6768-realme-rmp2103-lk-compat.dtsi` |
+| History | `experimentos.md`, `progreso.md`, `reportes/` |
+| Photos | `evidencias/` |
 
 ## Known issues
 
+- Touch mapping is wrong (E97): touches read from the USB-C edge and the far end
+  does nothing. Touch stays in `missing` until E98.
 - Wi-Fi and Bluetooth (MT6631) have no mainline driver.
 - The SGM41510 charger and the WT6670F PD controller have no mainline driver.
-- Touch mapping/orientation is not fixed yet (E97): touches read from the USB-C
-  edge and the far end does nothing.
-- The cloud CI build of the aarch64 packages is not green yet; local tests use
-  the Cheip OS rootfs in a cache image.
-
-## Test initramfs and boot image (2026-12-14)
-
-`./build-boot.sh` builds a small **postmarketOS-style initramfs** and packs the
-boot image. Nothing is written to the tablet.
-
-The initramfs has the pmOS layout: `/init` at the root, `/bin/busybox` (static
-aarch64, from Debian's `busybox-static`) and symlinks for the tools it uses. Its
-`/init` mounts `proc`, `sysfs` and `devtmpfs`, prints the kernel version, the
-cmdline, the model from the device tree, the `mmcblk` devices and the memory,
-and then gives a shell on the console. If that text shows up on the serial cable,
-the kernel runs on this tablet.
-
-```sh
-cd devices/realme-rmp2103
-./build-boot.sh     # writes ~/pmos-rmp2103/boot-rmp2103-pmos.img
-```
-
-Result of the first run:
-
-| Part | Size |
-|---|---|
-| kernel (gzip) | 15.491.310 B |
-| initramfs (gzip) | 1.016.594 B |
-| dtb | 54.190 B |
-| **boot image** | **16.568.320 B** of 33.554.432 (partition limit) |
-
-Checked twice: by the script itself (header fields, sizes, cpio contents) and
-with `magiskboot`, which reports header v2, the same three sizes and `DTB_SZ`
-54.190.
-
-It has **not** been flashed. Before that: the kernel needs the MT6768 options
-reviewed, and a real root filesystem on the ramdisk or the microSD.
-
-### Bug fixed on the way
-
-`tools/crear-cpio.py` stored every symbolic link as a full copy of its target, so
-`/bin/sh`, `/bin/mount` and the rest each carried a 2 MB busybox: the cpio grew
-to 34 MB. It now writes them as links (`0120777`), and the archive is 1,9 MB.
-
-## Reading the boot log
-
-`tools/leer-pstore.sh` reads `/sys/fs/pstore` on the Android with root and saves
-a copy, plus a text version without null bytes. It changes nothing on the tablet.
-
-```
-./tools/leer-pstore.sh
-```
-
-First run on this tablet (2026-12-14): `console-ramoops`, 262.129 B, with the log
-of a previous boot. So the `ramoops` area at `0x4d010000` survives a reboot on
-this model, and a failed first boot will leave a readable log.
-
-## Reading expdb (PreLoader and lk log)
-
-**Measured on the tablet, 2026-12-14.** `tools/leer-expdb.sh` uses adb with
-root as the main way, and keeps BROM only as a fallback:
-
-| Way | State |
-|---|---|
-| `adb` + root, streaming `/dev/block/mmcblk0p8` | **works**, 20 MB in 1,2 s, writes nothing on the tablet |
-| BROM (`0E8D:0003`) with Vol+ and Vol- | **does not work on this unit**. Holding both keys goes to the `lk` boot menu, and the USB trace never shows `0003` |
-
-The adb read, if you want to do it by hand:
-
-```
-adb -s 6XMVRSMBTSLN4DVK exec-out "su 0 -c 'cat /dev/block/mmcblk0p8'" > expdb.bin
-```
-
-What the real dump shows, now that we have it:
-
-- 20.971.520 bytes (0x1400000), all zeros in the first 0x1200000 bytes.
-- The log lives in the **last 2 MB** (0x200000), the MediaTek ring buffer.
-- It holds **20 boot sessions**. Each one starts at `[PMIC]Preloader Start`, has
-  the PreLoader text, then `welcome to lk` and the lk text.
-- No kernel log at all: every session stops around 357 ms, in the display setup.
-  So this partition tells about the PreLoader and lk, not about Linux.
-
-## Why the boot menu appears
-
-`lk` prints `boot_para partition magic error` **in all 20 sessions**, including
-the ones that go on to load the recovery image and finish after 6 seconds. So
-that message does not block the boot. The menu appears because **Vol+ and Vol-
-held at power-on** make `lk` show it, and that is what we were doing on purpose.
-
-What is in the three partitions, read on 2026-12-14 with root:
-
-| Partition | Device | Size | Content |
-|---|---|---|---|
-| `boot_para` | mmcblk0p24 | 27.262.976 B | empty. All zeros except one 1.152 B blob at 0x100000 |
-| `misc` | mmcblk0p2 | 524.288 B | all zeros: no pending boot command |
-| `para` | mmcblk0p3 | 524.288 B | one `ENV_v1` block at 0x20000 with `off-mode-charge=1` |
-
-`lk` reads `boot_para` as an image and looks for a header (magic, name, size).
-It gets 0x0, says so, and continues. In some MediaTek builds that partition
-holds the `dconfig-dt` device tree overlay; on this tablet it is not used.
-
-**So there is nothing to correct for a normal boot**: do not hold the volume
-keys, or pick "normal boot". `misc` being zero is also correct: an empty boot
-control block means "no command, boot normally".
-
-
-`tools/leer-expdb.sh` reads the `expdb` partition with adb and root, and keeps
-BROM + mtkclient only as a fallback. That partition holds the log of the
-PreLoader and of `lk`. The script only reads: nothing is written on the tablet.
-
-```
-./tools/leer-expdb.sh
-```
-
-It streams the 20 MB partition over the cable and checks it before using it.
-The 20 MB is measured on the tablet, not copied from the scatter file:
-`blockdev --getsize64` on `/dev/block/mmcblk0p8` gives 20.971.520 bytes
-(0x1400000), and the partition name in `uevent` is `expdb`. If adb is not
-there, it falls back to BROM with mtkclient, which on this unit does not open.
-
-`tools/expdb-a-texto.py` then does two things:
-
-1. **Check.** Size must be exactly 0x1400000. It rejects all zeros, all 0xFF,
-   a `boot` image (`ANDROID!`), a partition table (`EFI PART`), and a dump with
-   no boot log mark at all. Exit code 2 means "this is not expdb".
-2. **Split.** Each boot session starts at `Preloader Start`; its PreLoader text
-   runs until `welcome to lk`, and its lk text runs to the next session. It
-   writes `preloader.txt` (one block per session), `lk.txt` (same), `expdb.txt`
-   (everything) and `resumen.txt`.
-
-Only two blocks, on purpose: `expdb` holds the PreLoader and lk logs, and on
-this tablet it has no kernel log at all. Kernel messages go to `pstore`.
-
-Tested on the tablet: 20.971.520 bytes, 20 sessions, `preloader.txt` with 20
-blocks and 16.181 lines, `lk.txt` with 20 blocks and 22.357 lines.
-
-## First boot plan
-
-`primer-arranque-serie.md` has the plan to try the first boot, with the steps,
-the exact commands and the way back. Nothing is flashed yet. Key points:
-
-- Flashing our image works, but it does not start. The loader logs
-  `load boot image takes ...` and then
-  `ASSERT ... boot_info.c:554: g_boot_info.hdr_loaded`. Images v1, v2 and v3
-  all fail this way. The v3 header already matched the factory one (addresses,
-  `bootopt`, header size), so the header is not the cause.
-- **The control image boots.** The factory boot image, unpacked and packed
-  again with `tools/mkbootimg.py` (`0-control-reempaquetado.img`), starts
-  Android in 45 s. So the packing is fine, and the fault is in one of the
-  three parts we swap: kernel, ramdisk or `dtb`.
-- `./tools/probar-arranque.sh <imagen>` does a whole test: writes the image,
-  waits 90 s for `adb`, reads `expdb` (adb, or BROM while the tablet falls
-  there by itself), and puts the factory `boot` back. No volume keys needed:
-  a failed boot drops to BROM on its own.
-- Next tests, in this order: `4-dtb-nuestro-con-cabecera` (our `dtb` inside
-  the factory 64-byte MTK header), `3-dtb-nuestro`, `1-kernel-nuestro`,
-  `2-ramdisk-nuestro`.
-- `fastboot boot <image>` **does not work on this `lk`**: it takes the download
-  and then panics with `boot image decapsulate fail`. The factory image fails
-  the same way, so it is the loader, not our file.
-- `fastboot flash boot` is allowed (`unlocked: yes`), and the way back is the
-  same command with the factory `boot.img`.
-- The way back never needs BROM, because only the `boot` partition is written.
-  PreLoader and `lk` stay untouched, so the `lk` menu and fastboot always work.
+- Audio, GPU (Mali-G52 / Panfrost), suspend, rotation and camera are not done.
+- USB networking is not tested. The USB gadget enumerates in the initramfs.
+- The cloud CI build of the aarch64 Cheip packages is not green yet. My tests
+  use a local aarch64 rootfs in the `cache` partition.

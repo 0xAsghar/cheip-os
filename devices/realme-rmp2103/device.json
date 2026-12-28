@@ -6,6 +6,7 @@
   "ram": "4 GB",
   "pmos_device": "realme-rmp2103",
   "status": "port",
+  "tested": "0.6.42",
   "maintainer": "vicentolabs",
   "works": [
     "boot",
