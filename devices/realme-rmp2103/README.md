@@ -26,7 +26,12 @@ asynchronous page flip in the vendor Slint backend: the logs showed the page
 flips landing and the GL framebuffer was not black, but the screen looked
 black with E113 and also with the E112 shell as a control. I could not confirm
 E113, so I reverted the vendor change and kept the patch outside the
-repository. E110 also brings up USB networking
+repository. E114 and E115 kept showing a black screen even with the exact E112
+cache and boot, while Android E72 showed the panel was fine. E116 found the
+cause: the kernel E112 had been rebuilt without the panel DCS backlight changes
+(they were in my working kernel tree but missing from patch 0004), so the
+screen never got brightness. With the full panel patch in E116 the user
+confirmed the interface is visible again. E110 also brings up USB networking
 (ACM serial and ECM network over configfs): the host pings the tablet over
 IPv6 link-local and SSH reaches Dropbear.
 Anything listed in `works` in `device.json` is something I saw on this tablet;
@@ -136,8 +141,8 @@ I read these values from the tablet with root and adb.
 
 ## What I tried
 
-`experimentos.md` has the full log (E1 to E113), `reportes/` has the reports
-for E71 to E113, and `progreso.md` summarizes each phase, what failed and what
+`experimentos.md` has the full log (E1 to E116), `reportes/` has the reports
+for E71 to E116, and `progreso.md` summarizes each phase, what failed and what
 is left.
 
 - Boot bring-up (E1 to E36): lk checks the boot header and applies the dtbo
@@ -192,14 +197,23 @@ is left.
   as a control, whose cache still carried the E111 LD_PRELOAD trace. I
   reverted the vendor change and kept the patch in
   `work-e113/e113-page-flip-async.patch`.
+- Black screen (E114 to E116): E114 used the exact E112 cache and boot and
+  was still black. E115 added SSH and IPv4 in `usb-net.sh`; forcing the SGM
+  backlight (GPIO 34 high) still gave no light, and Android E72 showed the
+  panel was fine. E116 found that patch 0004 lacked the panel changes from
+  E76-E92 (stock sequence, `has_backlight`, stock brightness LUT and
+  `prepared`); the rebuilt E112 kernel only had the SGM backlight, which
+  never answers on I2C. I rebuilt the kernel with the full panel driver and
+  the E112 touch driver: `14014000.dsi.0` appeared with brightness 3840 and
+  the user confirmed the interface is visible. Patch 0004 and its APKBUILD
+  checksum are now updated.
 - USB networking (E110): the configfs gadget with ACM and ECM comes up as
   `usb0`; the host pings the tablet over IPv6 link-local and SSH reaches
   Dropbear. There is no DHCP server on the tablet yet.
-- Next: isolate the black screen with a clean E112 cache (no LD_PRELOAD or
-  diag), then retest the asynchronous page flip and measure the libinput
-  lag, get a logged WPA connection and Bluetooth pairing, finish USB
-  networking (DHCP, ACM console), then charging, audio, suspend, camera and
-  the standard install.
+- Next: retest the asynchronous page flip on the working E116 kernel and
+  measure the libinput lag, get a logged WPA connection and Bluetooth
+  pairing, finish USB networking (DHCP, ACM console), then charging, audio,
+  suspend, camera and the standard install.
 
 ## Install
 
@@ -261,9 +275,10 @@ and in the APKBUILD.
   page flip inside its event loop). E112 defers the empty-frame release in
   the Himax driver (20 ms, cancelled by the next frame with points); a short
   test with up to three fingers logged 4 touches, tracking ids 0 to 3 and no
-  phantom release/press pairs. The shell event loop is still unchanged; E113
-  tried an asynchronous page flip but it is not confirmed because the screen
-  looked black with E113 and with the E112 control.
+  phantom release/press pairs. The shell event loop is still unchanged. E113
+  tried an asynchronous page flip but it is still unconfirmed. E116 fixed the
+  black screen (patch 0004 was missing the panel DCS backlight changes), so
+  E113 can be retested on the working kernel.
 - Wi-Fi and Bluetooth (MT6631) use ported vendor modules; driver and user-space
   layers come up, and the user reported both OK in E110, but a real WPA
   connection and Bluetooth pairing are still missing from the logs.

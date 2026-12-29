@@ -1847,6 +1847,23 @@ estan en `datos/`, fuera de git). Resumen:
   (sha256 40c9c61b..., 354 lineas); vendor revertido a HEAD. Reporte
   reportes/2026-12-29-e113-page-flip-asincrono.md. Android restaurado (boot
   E72, boot_completed=1); cache con la imagen de control E113f.
-- Siguiente (E114): aislar la pantalla negra con una cache E112 limpia (sin
-  LD_PRELOAD ni diag) antes de repetir el page flip asincrono; si se ve,
-  repetir E113 sin sonda y medir el lag de libinput.
+- E114: copia exacta de cache E112 (f24f3dd0...) + boot E112
+  (72016db0...), sin cambios; pantalla negra. Descarta que la causa fueran
+  los cambios de E113 (page flip, LD_PRELOAD o start-cheip).
+- E115: cache E114 + /root/.ssh/authorized_keys + IPv4 192.168.7.2/24 en
+  usb-net.sh; e2fsck limpio, SSH root OK. En vivo: shell activo, DSI
+  enabled/connected, crtc-0 active=1, plane-0 con fb del shell, clocks DSI
+  y reguladores lcd-1v8/vpos/vneg encendidos, gpio 33/35/45/107 hi. Solo
+  existe backlight sgm37604a; forzar bl_power=0, brightness=2048/4095 y
+  GPIO34 hi (y probar 0x10=0x1f, 0x11=0x25 stock por I2C) no da luz: el
+  usuario ve "Todo negro". Android E72 se ve en la misma tablet.
+- E116: causa encontrada: el patch 0004 del repo no tenia los cambios de
+  pantalla de E76-E92 (stock_sequence, has_backlight, LUT y prepared); el
+  kernel E112 recompilado desde el repo no registro el backlight DCS
+  14014000.dsi.0. Kernel E116 desde ~/mt6768 (pantalla DCS+LUT) con el
+  driver tactil E112: Image c3822a66..., boot 537974a1.... En vivo:
+  14014000.dsi.0 max=4095, br=4095, act=3840, pwr=0; gpio 33/34/35/45/107
+  hi; shell normal. Usuario: "Si, se ve la interfaz". Patch 0004
+  actualizado (sha512 75fb6de7...) y APKBUILD corregido.
+- Siguiente (E117): repetir el page flip asincrono de E113 sobre el kernel
+  E116 (sin sonda ni LD_PRELOAD) y medir el lag de libinput.
