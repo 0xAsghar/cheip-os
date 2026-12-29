@@ -1,7 +1,7 @@
 # Progreso del port: realme Pad RMP2103
 
 Que he intentado en cada fase, que paso, que fallo y que queda. El detalle
-esta en `experimentos.md` (E1..E112) y en `reportes/` (un informe por
+esta en `experimentos.md` (E1..E113) y en `reportes/` (un informe por
 experimento desde E71). Las fotos estan en `evidencias/`.
 
 ## Fases
@@ -21,6 +21,7 @@ experimento desde E71). Las fotos estan en `evidencias/`.
 | Red USB | E110 | Gadget compuesto ACM (ttyGS0) + ECM (usb0) por configfs en el UDC musb-hdrc, desligando antes g_serial | Tablet: unbind g_serial rc=0, bind UDC rc=0, state=configured, usb0 up carrier=1, 10.42.0.1/24 y IPv6 link-local. Host: lsusb ve 1d6b:0104, enx021a7dda7102, ping IPv6 4/4 y 3/3 (0.25-0.67 ms), SSH llega a Dropbear (pide autenticacion). Monitor tablet: vecino REACHABLE/STALE y trafico rx/tx. Sin DHCP en la tablet ni consola ACM probada | Hecho: ping y SSH llegan; falta DHCP/ACM y pulir avisos |
 | Tactil horizontal | E111 | Diagnostico pasivo del tactil en horizontal: lector raw de event1, traza LD_PRELOAD de libinput y monitor de tiempos | Sin perdida de toques en libinput: 85 down y 83 up en raw llegan a libinput, 133 xy coinciden a +-1 px, lag p50 7.8 ms y max 45.5 ms. Siguen los avisos de lag (29-54 ms). Con dedos apoyados el driver himax suelta y reabre los tracking ids cada pocos cientos de ms. Usuario: "El tactil funciona mejor ahora, y las camaras tampoco funcionan" | parcial |
 | Tactil dedos apoyados | E112 | Driver himax (patch 0006 con cabecera): diferir 20 ms el suelte de un frame vacio (num_points 0/0xff) y cancelarlo si llega un frame con puntos; cache sin traza LD_PRELOAD | 4 toques con hasta 3 dedos a la vez, tracking ids 0..3 sin huecos, 0 pares up/down fantasma (E111 tenia 41 down en 8 s y reaperturas a 8 ms); sesion de 4.9 s sin avisos de lag; 0xED una vez; e2fsck limpio, 7091 bloques libres. Usuario: "mucho mejor, seguimos" | si |
+| Shell sin lag | E113 | Page flip asincrono en el backend vendor del shell (DisplayEventSource calloop, page_flip_pending, swap_buffers sin espera) y diagnostico pasivo (glReadPixels, DRM, backlight) | El shell pinta con flips flipped=true y GL no negro; DSI/DRM activos y bl_power=0 con screen_timeout=5; aun asi la pantalla se vio negra en E113 y con el control de shell E112 (mismo start-cheip con LD_PRELOAD de E111), que tampoco era cache E112 limpia. Causa sin aislar; parche guardado fuera del repo y vendor revertido | no confirmado |
 
 ## Que fallo y por que
 
@@ -94,12 +95,19 @@ experimento desde E71). Las fotos estan en `evidencias/`.
   0x00/0xff) y libinput ve TRACKING_ID -1 y down nuevo 8 ms despues en el
   mismo punto. El usuario dice que el tactil va mejor, pero no hay cambio
   funcional en E111 que lo explique.
+- E113: la pantalla se vio negra con el page flip asincrono y tambien con el
+  control de shell E112. El control usaba el start-cheip de E113e (con
+  LD_PRELOAD de la traza de E111, screen_timeout=5 y diag), asi que no
+  descarta ni confirma E113; la causa de la pantalla negra queda sin aislar
+  (traza LD_PRELOAD, panel/backlight o configuracion). El parche vendor esta
+  en work-e113/e113-page-flip-async.patch y no se commitea.
 
 ## Que queda
 
-1. E113: lag de libinput en el shell (29-54 ms en E110/E111): render y
-   wait_for_page_flip (drmoutput.rs) en el hilo del bucle de eventos; sacar
-   el render/page flip del hilo o hacerlo asincrono.
+1. Pantalla negra (E113/E113f, sin aislar): el control E112 usaba el
+   start-cheip de E113e con LD_PRELOAD de E111. Probar primero una cache
+   E112 limpia; si se ve, repetir el page flip asincrono sin sonda y medir
+   el lag de libinput (29-54 ms en E110/E111).
 2. Wi-Fi/BT: el usuario los da por buenos, pero falta log de una conexion
    WPA real y de un emparejamiento (SSID y clave se escriben solo en la
    tablet, no en el chat).
@@ -115,7 +123,7 @@ experimento desde E71). Las fotos estan en `evidencias/`.
 
 ## Estado de la tablet
 
-Android restaurado tras E112 (boot E72, `boot_completed=1` a los 18 s); el
-cache conserva el rootfs E112 (7091 bloques libres, 27.7 MiB). Para volver a
-Cheip OS: fastboot y flashear `work-e112/boot-rmp2103-e112.img` y
-`work-e112/cache-e112.img`.
+Android restaurado tras E113f (boot E72, `boot_completed=1`); el cache
+conserva la imagen de control E113f. Para volver a Cheip OS: fastboot y
+flashear `work-e113f/boot-rmp2103-e112.img` y `work-e113f/cache-e113f.img`
+(control E112); la cache E112 limpia esta en `work-e112/cache-e112.img`.

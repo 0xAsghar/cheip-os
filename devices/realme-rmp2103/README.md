@@ -21,7 +21,12 @@ libinput and the raw and transformed coordinates match, libinput still logs
 re-press the contacts (empty event frames). E112 changes the Himax driver to
 defer the release 20 ms and cancel it when the next frame with points arrives;
 a short test with up to three fingers logged 4 touches and no phantom
-release/press pairs. The shell event loop is unchanged. E110 also brings up USB networking
+release/press pairs. The shell event loop is unchanged. E113 tried an
+asynchronous page flip in the vendor Slint backend: the logs showed the page
+flips landing and the GL framebuffer was not black, but the screen looked
+black with E113 and also with the E112 shell as a control. I could not confirm
+E113, so I reverted the vendor change and kept the patch outside the
+repository. E110 also brings up USB networking
 (ACM serial and ECM network over configfs): the host pings the tablet over
 IPv6 link-local and SSH reaches Dropbear.
 Anything listed in `works` in `device.json` is something I saw on this tablet;
@@ -131,8 +136,8 @@ I read these values from the tablet with root and adb.
 
 ## What I tried
 
-`experimentos.md` has the full log (E1 to E112), `reportes/` has the reports
-for E71 to E112, and `progreso.md` summarizes each phase, what failed and what
+`experimentos.md` has the full log (E1 to E113), `reportes/` has the reports
+for E71 to E113, and `progreso.md` summarizes each phase, what failed and what
 is left.
 
 - Boot bring-up (E1 to E36): lk checks the boot header and applies the dtbo
@@ -178,13 +183,23 @@ is left.
   release/press pairs with resting fingers. E112 defers the empty-frame
   release in the Himax driver: 4 touches with up to three fingers, tracking
   ids 0 to 3 and no phantom pairs.
+- Shell event loop (E113, not confirmed): I tried an asynchronous page flip
+  in the vendor Slint linuxkms backend (calloop display event source,
+  `page_flip_pending`, `swap_buffers` without waiting). Logs showed 12 page
+  flips landing and `glReadPixels` rows not black, DSI enabled and DRM plane
+  0 rotating. With `screen_timeout=5` `bl_power` stayed 0 until two Power
+  presses. The screen looked black with E113 and also with the E112 shell
+  as a control, whose cache still carried the E111 LD_PRELOAD trace. I
+  reverted the vendor change and kept the patch in
+  `work-e113/e113-page-flip-async.patch`.
 - USB networking (E110): the configfs gadget with ACM and ECM comes up as
   `usb0`; the host pings the tablet over IPv6 link-local and SSH reaches
   Dropbear. There is no DHCP server on the tablet yet.
-- Next: reduce the shell event-loop stall (E113: render and wait for the DRM
-  page flip outside the libinput event loop), get a logged WPA connection and
-  Bluetooth pairing, finish USB networking (DHCP, ACM console), then charging,
-  audio, suspend, camera and the standard install.
+- Next: isolate the black screen with a clean E112 cache (no LD_PRELOAD or
+  diag), then retest the asynchronous page flip and measure the libinput
+  lag, get a logged WPA connection and Bluetooth pairing, finish USB
+  networking (DHCP, ACM console), then charging, audio, suspend, camera and
+  the standard install.
 
 ## Install
 
@@ -246,7 +261,9 @@ and in the APKBUILD.
   page flip inside its event loop). E112 defers the empty-frame release in
   the Himax driver (20 ms, cancelled by the next frame with points); a short
   test with up to three fingers logged 4 touches, tracking ids 0 to 3 and no
-  phantom release/press pairs. The shell event loop is still unchanged.
+  phantom release/press pairs. The shell event loop is still unchanged; E113
+  tried an asynchronous page flip but it is not confirmed because the screen
+  looked black with E113 and with the E112 control.
 - Wi-Fi and Bluetooth (MT6631) use ported vendor modules; driver and user-space
   layers come up, and the user reported both OK in E110, but a real WPA
   connection and Bluetooth pairing are still missing from the logs.

@@ -1822,3 +1822,31 @@ estan en `datos/`, fuera de git). Resumen:
   backend renderiza y espera el page flip (drmoutput.rs wait_for_page_flip)
   en el hilo del bucle de eventos; sacar render/page flip del hilo o hacerlo
   asincrono para que libinput.dispatch no espere.
+- E113: shell con page flip asincrono en el backend vendor
+  i-slint-backend-linuxkms-1.19.1 (calloop_backend.rs, drmoutput.rs,
+  fullscreenwindowadapter.rs y renderer/femtovg.rs): DisplayEventSource
+  calloop sobre el fd DRM, page_flip_pending/process_page_flip, swap_buffers
+  sin wait_for_page_flip y salto de dibujo mientras hay un flip pendiente.
+  Binario cheip-shell 63405160 B (sha256 ca0fd2c5...); caches
+  work-e113/cache-e113.img (sha256 02143c7e...),
+  work-e113e/cache-e113e.img (0e872ea3...) y work-e113f/cache-e113f.img
+  (dd5f7d69...); boot E112 en todas. Logs: E113 (logs/, logs2/) backend
+  linuxkms-femtovg, 12 flips flipped=true y 0 errores; E113d (logs3/) anade
+  sonda pasiva glReadPixels y diag con IPv4 192.168.7.2/24: GL no negro
+  (nonblack=1200, err=0), DSI enabled/connected, plane-0 fb 77/78 rotando,
+  bl_power 0->4 a los ~55 s por timeout de 30 s. E113e (work-e113e/logs1/)
+  con screen_timeout=5: 38 muestras hasta 759.78 s, bl_power 0 hasta
+  t=216.21, 4 y de vuelta a 0 en t=578.59 (Power dos veces), DSI/DRM/GL
+  activos; usuario: "Sigue negra". E113f control (work-e113f/logs1/):
+  binario shell E112 (6f8ae74d...) con el mismo start-cheip de E113e
+  (LD_PRELOAD de E111, screen_timeout=5 y diag) y SSH: shell activo,
+  bl_power=0, brightness=2048, DSI enabled/connected, plane-0 fb=79;
+  usuario: "sigue en negra y por hoy acabamos". El control no era cache E112
+  limpia. E113 no se confirma; la pantalla negra no esta demostrada como
+  causa del page flip. Parche en work-e113/e113-page-flip-async.patch
+  (sha256 40c9c61b..., 354 lineas); vendor revertido a HEAD. Reporte
+  reportes/2026-12-29-e113-page-flip-asincrono.md. Android restaurado (boot
+  E72, boot_completed=1); cache con la imagen de control E113f.
+- Siguiente (E114): aislar la pantalla negra con una cache E112 limpia (sin
+  LD_PRELOAD ni diag) antes de repetir el page flip asincrono; si se ve,
+  repetir E113 sin sonda y medir el lag de libinput.
