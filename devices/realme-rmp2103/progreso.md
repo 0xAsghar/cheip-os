@@ -111,6 +111,12 @@ experimento desde E71). Las fotos estan en `evidencias/`.
 
 ## Que queda
 
+0. Camaras (E118): sensores identificados en Android vivo: trasera
+   hi846a_mipi_raw (id 0x4608) en i2c2 con MCLK 24 MHz y reset GPIO97;
+   frontal gc08a3b_mipi_raw (id 0x8a3) en i2c4 con MCLK 26 MHz y reset
+   GPIO102. Siguiente (E119): probar el probe de los sensores en
+   mainline con nodos DT, pinctrl, reguladores y drivers hi846/gc08a3;
+   despues portar PHY CSI-2, seninf, CAMSV y libcamera.
 1. Page flip asincrono (E113, sin confirmar): repetirlo sobre E116 sin
    sonda ni LD_PRELOAD y medir el lag de libinput (29-54 ms en E110/E111).
 2. Wi-Fi/BT: el usuario los da por buenos, pero falta log de una conexion

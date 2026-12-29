@@ -137,12 +137,12 @@ I read these values from the tablet with root and adb.
   test (4.9 s, up to three fingers at once) the raw log has 4 down and 4 up,
   tracking ids 0 to 3 without gaps and no phantom pairs; no libinput lag
   warning appeared in that short session. The user confirmed E112: "mucho
-  mejor, seguimos". Camera has no mainline driver yet.
+  mejor, seguimos". E118 identified the camera sensors in live Android: rear hi846a_mipi_raw (id 0x4608, i2c2, MCLK 24 MHz) and front gc08a3b_mipi_raw (id 0x8a3, i2c4, MCLK 26 MHz); mainline still has no MTK camera host driver.
 
 ## What I tried
 
 `experimentos.md` has the full log (E1 to E116), `reportes/` has the reports
-for E71 to E116, and `progreso.md` summarizes each phase, what failed and what
+for E71 to E118, and `progreso.md` summarizes each phase, what failed and what
 is left.
 
 - Boot bring-up (E1 to E36): lk checks the boot header and applies the dtbo

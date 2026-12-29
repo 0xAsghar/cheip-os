@@ -1867,3 +1867,13 @@ estan en `datos/`, fuera de git). Resumen:
   actualizado (sha512 75fb6de7...) y APKBUILD corregido.
 - Siguiente (E117): repetir el page flip asincrono de E113 sobre el kernel
   E116 (sin sonda ni LD_PRELOAD) y medir el lag de libinput.
+- E118: sensores de camara identificados en Android vivo: trasera
+  hi846a_mipi_raw (id 0x4608) en i2c2, 4 lanes, MCLK 24 MHz; frontal
+  gc08a3b_mipi_raw (id 0x8a3) en i2c4, 4 lanes, MCLK 26 MHz; ambos
+  3264x2448. dtbo: cam0 MCLK GPIO99/reset GPIO97 (vcama1), cam1 MCLK
+  GPIO100/reset GPIO102 (vcama2), ambos con vcamd y vcamio. El vendor
+  trae hi846a/b y gc08a3a/b (no sc800). Mainline tiene drivers hi846 y
+  gc08a3 pero desactivados, y falta el host MTK de camara y libcamera.
+  Datos en datos/2026-12-30-e118-android-camaras/. Reporte
+  reportes/2026-12-30-camaras-sensores-e118.md. Android restaurado a
+  Cheip OS E116.
