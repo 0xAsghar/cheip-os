@@ -30,6 +30,7 @@ A 2017 flagship on Linux 7.4. Cheip OS starts by itself from Samsung's bootloade
 | ✅ | Cameras | rear S5K2L2 and front S5K3H1, 30 frames per second through libcamera's software ISP; rear autofocus |
 | ✅ | Sensors | accelerometer, light, proximity and pressure behind the BCM4774 hub |
 | ✅ | Battery, charging, USB network, Power key | |
+| ✅ | Wireless charging | Qi at 5 V, 0.9 A in, 0.6 A when the battery is at 38 °C; no 9 V fast mode |
 | ☑️ | Vibration, video decoder, USB-C DisplayPort, notification light, Home key under the screen | have drivers, not tried through Cheip OS |
 | ☑️ | Auto-rotate, adaptive brightness | the shell gets the sensors, the result is not checked |
 | ❌ | Android apps | the kernel has no binder yet: in 7.4 it is written in Rust |

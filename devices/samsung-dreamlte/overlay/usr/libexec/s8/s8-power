@@ -28,13 +28,18 @@ TSP_BUS=$(basename "$(ls -d /sys/bus/i2c/drivers/s6sy761/*-0048 2>/dev/null | he
 
 # Touchscreen charger mode. A charger couples noise into the S6SY761: phantom
 # taps in a band along the bottom edge. Samsung's driver (sec_ts) tells the
-# controller about the charger (register 0x32: 0x01 none, 0x02 wired); the
+# controller about the charger (register 0x32: 0x01 none, 0x02 wired, 0x04 on
+# a wireless pad); the
 # mainline driver does not. The controller forgets it when it is reset (screen
 # off/on), so it is checked on every change and every 10 s.
 CHG=/sys/class/power_supply/max77865-charger/online
+PAD=/sys/class/power_supply/mfc-wireless/online
+USB=/sys/class/power_supply/s2mm005-source/online
 tsp_mode() {
-	local want=0x01 on
+	local want=0x01 on pad= usb=
 	read -r on 2>/dev/null < $CHG && [ "$on" = 1 ] && want=0x02
+	read -r pad 2>/dev/null < $PAD; read -r usb 2>/dev/null < $USB
+	[ $want = 0x02 ] && [ "$pad" = 1 ] && [ "$usb" != 1 ] && want=0x04
 	[ -n "$TSP_BUS" ] || return
 	[ "$(i2cget -f -y $TSP_BUS 0x48 0x32 2>/dev/null)" = $want ] && return
 	i2cset -f -y $TSP_BUS 0x48 0x32 $want 2>/dev/null
