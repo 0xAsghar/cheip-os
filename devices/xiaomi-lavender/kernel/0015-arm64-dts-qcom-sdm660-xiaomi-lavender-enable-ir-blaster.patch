@@ -7,10 +7,15 @@ the generic ir-spi LED driver (compatible "ir-spi-led"), which
 modulates the carrier on MOSI. Enable blsp_spi7 and describe the LED so
 it shows up as /dev/lirc0 (ir-ctl / lircd).
 
+The LED is wired active-low (on the board the transistor inverts): with
+the default polarity the emitter stays lit during spaces (verified on
+the phone: steady glow instead of modulated frames), so mark it
+led-active-low.
+
 ---
 --- a/arch/arm64/boot/dts/qcom/sdm660-xiaomi-lavender-common.dtsi
 +++ b/arch/arm64/boot/dts/qcom/sdm660-xiaomi-lavender-common.dtsi
-@@ -805,6 +805,19 @@
+@@ -805,6 +805,20 @@
  
  &venus {
  	status = "okay";
@@ -25,6 +30,7 @@ it shows up as /dev/lirc0 (ir-ctl / lircd).
 +		spi-max-frequency = <1000000>;
 +		spi-cpol;
 +		duty-cycle = <50>;
++		led-active-low;
 +		irda_regulator-supply = <&vph_pwr>;
 +	};
  };
