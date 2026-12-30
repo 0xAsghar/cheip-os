@@ -956,6 +956,15 @@ export component SettingsApp inherits Rectangle {
             on: Sys.android-warm;
             toggled(v) => { Sys.android-warm-set(v); }
         }
+        Rectangle { height: 12px; }
+        SwitchItem {
+            first: true; last: true;
+            label: @tr("Cheip Bridge (experimental)");
+            detail: Sys.bridge-busy ? (Sys.bridge-on ? @tr("Installing…") : @tr("Removing…")) : @tr("Opens an Android app by itself, with no second system behind it. While it is on, the APK files you open in Files are installed with it. The first opening of each app takes about half a minute, and many apps do not work yet, above all the ones that need Google");
+            enabled: !Sys.bridge-busy;
+            on: Sys.bridge-on;
+            toggled(v) => { Sys.bridge-set(v); }
+        }
     }
 
     if root.live == "update": Page {
@@ -1015,8 +1024,8 @@ export component SettingsApp inherits Rectangle {
             PillButton { label: @tr("Open"); icon: Icons.play-f; solid: true; clicked => { Shell.open-app(Settings.info-id, root.width / 2 - 28px, 300px, 56px); } }
             if Settings.info-android || Settings.info-kind == "Linux app": PillButton { label: @tr("Uninstall"); icon: Icons.trash; active: true; clicked => { Shell.uninstall(Settings.info-id); } }
         }
-        InfoItem { first: true; label: @tr("Storage"); value: Settings.info-android ? @tr("Managed by Android") : Settings.info-kind == "Linux app" ? @tr("Installed from the Linux repositories") : @tr("Part of Cheip OS"); }
-        InfoItem { last: true; label: @tr("Version"); value: Settings.info-android ? @tr("From Android") : Settings.info-kind == "Linux app" ? @tr("Updated with the system") : Sys.version; }
+        InfoItem { first: true; label: @tr("Storage"); value: Settings.info-bridge ? @tr("Its own folder, removed with it") : Settings.info-android ? @tr("Managed by Android") : Settings.info-kind == "Linux app" ? @tr("Installed from the Linux repositories") : @tr("Part of Cheip OS"); }
+        InfoItem { last: true; label: @tr("Version"); value: Settings.info-android || Settings.info-bridge ? @tr("From Android") : Settings.info-kind == "Linux app" ? @tr("Updated with the system") : Sys.version; }
         // what the app may use, each with its switch
         if Settings.info-perms.length > 0 || Settings.info-perm-note != "": Text {
             height: 44px; text: @tr("Permissions"); color: Theme.primary; font-family: Theme.body; font-size: 14px; font-weight: 600; vertical-alignment: bottom;

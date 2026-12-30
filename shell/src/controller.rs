@@ -288,6 +288,7 @@ pub fn glyph(ui: &AppWindow, id: &str) -> SharedString {
         "linux.gnome-mines" => i.get_flag_f(),
         "linux.warp" => i.get_send_f(),
         "linux.flare" | "linux.dino" => i.get_message_f(),
+        x if crate::bridge::is(x) => i.get_android_f(),
         "linux.komikku" => i.get_doc_f(),
         "linux.solanum" => i.get_timer_f(),
         "wifi" => i.get_wifi_f(),
@@ -2148,7 +2149,7 @@ pub fn catalog() -> Vec<(String, String, bool, Option<PathBuf>)> {
     for (pkg, name, icon) in sys::android_apps() {
         v.push((pkg, name, true, icon));
     }
-    for (id, name, icon) in crate::linux_apps::installed_apps() {
+    for (id, name, icon) in crate::linux_apps::installed_apps().into_iter().chain(crate::bridge::installed_apps()) {
         v.push((id, name, false, icon));
     }
     // websites added to the home from the browser
@@ -2186,6 +2187,8 @@ fn folder_name(a: &str, b: &str) -> String {
         "Media".into()
     } else if tools(a) && tools(b) {
         "Tools".into()
+    } else if crate::bridge::is(a) && crate::bridge::is(b) {
+        "Android".into()
     } else if a.starts_with("linux.") && b.starts_with("linux.") {
         "Linux".into()
     } else if android(a) && android(b) {
@@ -3466,6 +3469,42 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
             ui.global::<Sys>().set_android_warm(std::path::Path::new(crate::ctl_wl::ANDROID_WARM).exists() || (!s.live && on));
         }));
     }
+    sysg.set_bridge_on(crate::bridge::on());
+    sysg.on_bridge_set(with!(ui, st, |ui, s, on| {
+        let g = ui.global::<Sys>();
+        if !s.live {
+            g.set_bridge_on(on);
+            return;
+        }
+        if g.get_bridge_busy() {
+            return;
+        }
+        g.set_bridge_busy(true);
+        g.set_bridge_on(on);
+        // some 45 MB of packages: apk can take minutes, off the interface
+        std::thread::spawn(move || {
+            #[cfg(feature = "native")]
+            if !on {
+                for (id, _, _) in crate::bridge::installed_apps() {
+                    crate::ctl_wl::kill_app(&id);
+                }
+            }
+            sys::helper(&["bridge", if on { "add" } else { "del" }]);
+            let _ = slint::invoke_from_event_loop(move || {
+                let (Some(ui), Some(st)) = (ui_handle(), shared()) else { return };
+                let now = crate::bridge::on();
+                let g = ui.global::<Sys>();
+                g.set_bridge_busy(false);
+                g.set_bridge_on(now);
+                if now != on {
+                    toast(&ui, if on { "Cheip Bridge could not be installed: check the connection" } else { "Could not remove Cheip Bridge" });
+                }
+                if let Ok(s) = st.try_borrow() {
+                    push_apps(&ui, &s);
+                };
+            });
+        });
+    }));
     sysg.on_android_toggle(with!(ui, st, |ui, s| {
         if !s.live || !sys::waydroid_installed() {
             toast(&ui, "Android is not part of this system image");
@@ -3562,7 +3601,7 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
         // look (MTP writes straight to disk, nothing told the index)
         if s.live && id.as_str() == "files" {
             let w = ui.as_weak();
-            slint::Timer::single_shot(std::time::Duration::from_millis(350), move || {
+            slint::Timer::single_shot(std::time::Duration::from_millis(800), move || {
                 if let (Some(ui), Some(st)) = (w.upgrade(), shared()) {
                     crate::ctl_files::index(&ui, &st, true);
                 }
@@ -3627,7 +3666,7 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
         g.set_app_open(true);
         push_recents(&ui, &s);
         // the open-app line on the home, after the opening animation
-        slint::Timer::single_shot(std::time::Duration::from_millis(700), || {
+        slint::Timer::single_shot(std::time::Duration::from_millis(850), || {
             if let (Some(ui), Some(st)) = (ui_handle(), shared()) {
                 if let Ok(s) = st.try_borrow() {
                     push_apps(&ui, &s);
@@ -3995,6 +4034,7 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
         set.set_info_id(id.clone());
         set.set_info_name(name.into());
         set.set_info_android(android);
+        set.set_info_bridge(crate::bridge::is(id.as_str()));
         set.set_info_kind((if android { "Android app" } else if id.as_str().starts_with("linux.") { "Linux app" } else { "System app" }).into());
         set.set_info_glyph(glyph(&ui, &id));
         drop(s);
@@ -4019,6 +4059,10 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
                 #[cfg(feature = "native")]
                 crate::ctl_store::remove_system(&ui, id.as_str());
             }
+        } else if s.live && crate::bridge::is(id.as_str()) {
+            drop(s);
+            #[cfg(feature = "native")]
+            crate::ctl_store::uninstall_bridge(id.as_str());
         } else if s.live && id.starts_with("linux.") {
             drop(s);
             #[cfg(feature = "native")]

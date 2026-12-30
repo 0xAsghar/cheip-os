@@ -85,6 +85,7 @@ pub mod ctl_clock;
 pub mod ctl_sleep;
 pub mod ctl_detox;
 pub mod ctl_share;
+pub mod bridge;
 pub mod linux_apps;
 pub mod games;
 pub mod ctl_games;

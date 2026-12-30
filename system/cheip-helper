@@ -102,6 +102,13 @@ case "${1:-}" in
 				apk update $RF >> "$L" 2>&1
 				sleep 5
 			done
+			# Cheip Bridge is built for the libraries of its day: when it is
+			# what holds the update back, it goes and the update comes first
+			if [ $ok = 0 ] && grep -q '^@cheip-bridge ' /etc/apk/repositories; then
+				echo "-- without Cheip Bridge" >> "$L"
+				"$0" bridge del
+				apk add -u $RF --progress-fd 3 $PK 3>>"$P" >> "$L" 2>&1 && ok=1
+			fi
 			[ $ok = 1 ] || { tail -n 5 "$L" >&2; exit 1; }
 		fi
 		# apk 3 says OK and skips a package whose new dependencies are not in
@@ -645,7 +652,7 @@ case "${1:-}" in
 		# Linux apps from the Store: only the curated ones (linux_apps.rs),
 		# installed from the system's own repositories. Progress for the shell
 		case "${3:-}" in
-			amberol|foliate|tuba|dialect|gnome-text-editor|gnome-console|gnome-chess|loupe|gnome-weather|gnome-sudoku|gnome-mines|warp|flare|dino|komikku|solanum) ;;
+			amberol|foliate|tuba|dialect|gnome-text-editor|gnome-console|gnome-chess|loupe|gnome-weather|gnome-sudoku|gnome-mines|warp|flare|dino|komikku|solanum|gnome-sound-recorder) ;;
 			*) echo "not a Store app: ${3:-}" >&2; exit 2 ;;
 		esac
 		P=/run/cheip-linux-$3
@@ -669,6 +676,34 @@ case "${1:-}" in
 				apk del "$3" > $P.log 2>&1
 				;;
 			*) echo "uso: linux add|del PKG" >&2; exit 2 ;;
+		esac
+		;;
+	bridge)
+		# Cheip Bridge: Android Translation Layer from Alpine's testing
+		# repository, under a tag: nothing else ever comes from there
+		F=/etc/apk/repositories
+		L=/var/log/cheip-bridge.txt
+		echo "== $(date) bridge ${2:-}" >> $L
+		case "${2:-}" in
+			add)
+				T=$(sed -n 's#^\(https*://[^ ]*\)/edge/\(main\|community\)/*$#\1/edge/testing#p' $F | head -n 1)
+				[ -n "$T" ] || { echo "this system is not on Alpine edge" >&2; exit 1; }
+				grep -q '^@cheip-bridge ' $F || echo "@cheip-bridge $T" >> $F
+				for try in 1 2 3; do
+					apk update >> $L 2>&1
+					nice -n 10 apk add android-translation-layer@cheip-bridge >> $L 2>&1 && [ -x /usr/bin/android-translation-layer ] && exit 0
+					sleep 5
+				done
+				# nothing half done stays in the way of an update
+				apk del android-translation-layer >> $L 2>&1
+				sed -i '/^@cheip-bridge /d' $F
+				exit 1
+				;;
+			del)
+				apk del android-translation-layer >> $L 2>&1
+				sed -i '/^@cheip-bridge /d' $F
+				;;
+			*) echo "uso: bridge add|del" >&2; exit 2 ;;
 		esac
 		;;
 	usb)

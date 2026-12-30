@@ -766,6 +766,14 @@ pub fn helper(args: &[&str]) -> bool {
     run("doas", &full)
 }
 
+/// A phone with less than about 1.8 GB for everything
+pub fn low_ram() -> bool {
+    fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|t| t.lines().find_map(|l| l.strip_prefix("MemTotal:")?.split_whitespace().next()?.parse::<u64>().ok()))
+        .is_some_and(|kb| kb < 1_800_000)
+}
+
 /// A marker file of Cheip OS in /var/lib/cheip, set or cleared. The shell
 /// is a normal user and that folder is root's: the helper does it (only the
 /// few names it knows)

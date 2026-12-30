@@ -419,6 +419,15 @@ pub fn start(ui: &AppWindow) {
     });
     g.on_wl_back(|| {
         // Android: its own back key; a browser: Alt+Left
+        // Cheip Bridge has no back key yet (its apps show a button of their
+        // own at the top): back leaves the app
+        if let Some(ui) = crate::controller::ui_handle() {
+            let g = ui.global::<Shell>();
+            if crate::bridge::is(g.get_app_id().as_str()) {
+                g.invoke_close_app();
+                return;
+            }
+        }
         let android = WL.with(|w| w.borrow().android_shown);
         send_shown(|_| if android { ToWl::Key(158) } else { ToWl::Chord(vec![56], 105) });
     });
@@ -456,6 +465,7 @@ fn on_event(ui: &AppWindow, ev: ToUi) {
                     .find(|(_, _, a)| lower.contains(a))
                     .map(|(s, _, _)| s.to_string())
                     .or_else(|| lower.strip_prefix("waydroid.").map(|p| p.to_string()))
+                    .or_else(|| crate::bridge::matches_app_id(&lower))
                     .or_else(|| crate::linux_apps::matches_app_id(&lower))
                     // a window with no app_id while the browser was started
                     // in the background is the browser, not the app being
@@ -698,7 +708,7 @@ pub fn open(ui: &AppWindow, app: &str, android: bool) {
         crate::ctl_browser::wake();
     }
     // a Linux app from the Store: its desktop file says how to start it
-    let linux = if app.starts_with("linux.") { crate::linux_apps::command(app) } else { None };
+    let linux = if crate::bridge::is(app) { crate::bridge::command(app) } else if app.starts_with("linux.") { crate::linux_apps::command(app) } else { None };
     let prog = if android && android_ready() { Some("waydroid") } else if linux.is_some() { Some("") } else { program(app) };
     let Some(prog) = prog else {
         // a system app: the outside app (if one was shown) goes to the background
@@ -1098,6 +1108,13 @@ fn homes(app: &str) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
     Some((home, own))
 }
 
+/// A removed app's own home goes with it (settings, logins, caches)
+pub fn forget_home(app: &str) {
+    if let Some((_, own)) = homes(app) {
+        let _ = std::fs::remove_dir_all(own);
+    }
+}
+
 /// The user's own folders, which every Store app sees
 const SHARED: [&str; 6] = ["Documents", "Downloads", "Pictures", "Music", "Videos", "Movies"];
 
@@ -1191,6 +1208,7 @@ fn spawn_app(app: &str, prog: &str, args: &[String], socket: &str) {
         // camera and microphone only for the apps allowed in their Store page
         sandbox_args("").map(|mut a| {
             a.extend(own_home(app));
+            a.extend(crate::bridge::binds(app));
             a.extend(denied_devices(!crate::perms::allowed(app, "cam"), !crate::perms::allowed(app, "mic")));
             if !crate::perms::allowed(app, "net") {
                 a.push("--unshare-net".into());
@@ -1252,6 +1270,15 @@ fn spawn_app(app: &str, prog: &str, args: &[String], socket: &str) {
         c.env("GDK_DISABLE", "vulkan").env("GSK_RENDERER", "gl").env("CHEIP_WL_GPU", "1");
     } else {
         c.env("GSK_RENDERER", "cairo").env("GDK_DISABLE", "gl,vulkan");
+    }
+    if crate::bridge::is(app) {
+        // its title bar holds the only Back button there is. Drawn by the CPU
+        // where memory is short: an app takes half of it (measured by zortald,
+        // #357), and a game still has the GPU
+        c.env("ATL_DISABLE_WINDOW_DECORATIONS", "0");
+        if crate::system::low_ram() {
+            c.env("GSK_RENDERER", "cairo");
+        }
     }
     // A Cheip app of its own draws through the compositor: the shell's own
     // screen settings (SLINT_BACKEND=linuxkms...) made it quit at once, which

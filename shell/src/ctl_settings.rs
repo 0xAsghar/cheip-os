@@ -724,7 +724,7 @@ fn build(ui: &AppWindow, st: &State, page: &str) -> (String, Vec<SRow>) {
             let v = catalog()
                 .into_iter()
                 .map(|(id, name, android, _)| {
-                    let kind = if android { "Android app".to_string() } else if id.starts_with("linux.") { "Linux app".to_string() } else { trf("System app  ·  version %1", &[&crate::appinfo::local(&id).version.to_string()]) };
+                    let kind = if android || crate::bridge::is(&id) { "Android app".to_string() } else if id.starts_with("linux.") { "Linux app".to_string() } else { trf("System app  ·  version %1", &[&crate::appinfo::local(&id).version.to_string()]) };
                     nav(&format!("app:{id}"), &name, &kind, glyph(ui, &id))
                 })
                 .collect();
@@ -1551,6 +1551,7 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
             set.set_info_id(id.into());
             set.set_info_name(name.into());
             set.set_info_android(android);
+            set.set_info_bridge(crate::bridge::is(id));
             set.set_info_kind((if android { "Android app" } else if id.starts_with("linux.") { "Linux app" } else { "System app" }).into());
             set.set_info_glyph(glyph(&ui, id));
             app_perms(&ui, id, android);

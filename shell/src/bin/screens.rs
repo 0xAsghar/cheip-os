@@ -679,6 +679,49 @@ fn main() {
         ctx.shot("playing-own-radio");
         return;
     }
+    // CHEIP_ONLY=motion: the quick settings coming down and an app opening and
+    // closing, frame by frame
+    if std::env::var("CHEIP_ONLY").map(|v| v == "motion").unwrap_or(false) {
+        shell.invoke_unlock();
+        ctx.advance(1200);
+        for (i, d) in [30.0, 90.0, 200.0, 380.0].iter().enumerate() {
+            shell.set_controls_drag(*d);
+            ctx.advance(32);
+            ctx.shot(&format!("motion-shade-drag{i}"));
+        }
+        shell.set_controls_open(true);
+        shell.set_controls_drag(0.0);
+        for i in 0..4 {
+            ctx.advance(96);
+            ctx.shot(&format!("motion-shade-open{i}"));
+        }
+        ctx.advance(600);
+        ctx.shot("motion-shade-rest");
+        shell.set_controls_open(false);
+        for i in 0..4 {
+            ctx.advance(112);
+            ctx.shot(&format!("motion-shade-close{i}"));
+        }
+        ctx.advance(600);
+        ctx.shot("motion-home");
+        for round in 0..2 {
+            shell.invoke_open_app("files".into(), 40.0, 420.0, 56.0);
+            for i in 0..6 {
+                ctx.advance(80);
+                ctx.shot(&format!("motion-open{round}-{i}"));
+            }
+            ctx.advance(600);
+            ctx.shot(&format!("motion-open{round}-rest"));
+            shell.invoke_close_app();
+            for i in 0..6 {
+                ctx.advance(80);
+                ctx.shot(&format!("motion-close{round}-{i}"));
+            }
+            ctx.advance(600);
+        }
+        return;
+    }
+
     // CHEIP_ONLY=share: the share menu over the browser
     if std::env::var("CHEIP_ONLY").map(|v| v == "share").unwrap_or(false) {
         ctx.advance(1500);

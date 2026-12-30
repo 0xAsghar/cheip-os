@@ -275,6 +275,10 @@ export global Sys {
     callback install-update();
     callback android-toggle();
     in property <bool> android-warm: false;
+    // Cheip Bridge (bridge.rs): on the phone, or on its way there or out
+    in property <bool> bridge-on: false;
+    in property <bool> bridge-busy: false;
+    callback bridge-set(bool);
     callback android-warm-set(bool);
 }
 
@@ -1155,6 +1159,7 @@ export global Settings {
     in property <string> timezone: "Europe/Rome";
     in property <string> info-name: "";
     in property <string> info-kind: "";
+    in property <bool> info-bridge: false;
     in property <string> info-id: "";
     in property <string> info-glyph: "";
     in property <bool> info-android: false;

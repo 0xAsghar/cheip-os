@@ -2176,7 +2176,8 @@ component QsCell inherits Rectangle {
 }
 
 export component ControlsPanel inherits Rectangle {
-    background: Theme.surface-dim;
+    // the wallpaper's tint, one step off the black
+    background: Theme.container-low;
     property <length> pad: 14px;
     property <length> gap: root.short ? 6px : 8px;
     property <bool> short: root.width > root.height && root.height < 500px;
@@ -2212,8 +2213,7 @@ export component ControlsPanel inherits Rectangle {
         }
     }
 
-    StatusBar { system: true; y: 0; width: parent.width; show-time: false; pct: true; }
-
+    // (the status bar over it is the shell's own, in main.slint)
     Text {
         x: 20px; y: 22px;
         text: Sys.time;

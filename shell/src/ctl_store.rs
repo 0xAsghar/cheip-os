@@ -514,6 +514,35 @@ pub fn install_linux(pkg: &str) {
     });
 }
 
+/// A Cheip Bridge app: its APK and its own home go
+pub fn uninstall_bridge(id: &str) {
+    let id = id.to_string();
+    let name = crate::bridge::name(&id).unwrap_or_default();
+    #[cfg(feature = "native")]
+    crate::ctl_wl::kill_app(&id);
+    std::thread::spawn(move || {
+        let gone = crate::bridge::forget(&id);
+        #[cfg(feature = "native")]
+        if gone {
+            crate::ctl_wl::forget_home(&id);
+        }
+        controller::toast_any(&if gone { format!("{name} removed") } else { format!("Couldn't remove {name}, try again") });
+        with_ui(move |ui| {
+            if let Some(st) = controller::shared() {
+                let mut s = st.borrow_mut();
+                if gone {
+                    s.store.data.app_order.retain(|o| *o != id);
+                    s.store.data.dock.retain(|d| *d != id);
+                    s.recents.retain(|r| r.id.as_str() != id);
+                    s.store.save();
+                }
+                controller::push_apps(ui, &s);
+                controller::push_recents(ui, &s);
+            }
+        });
+    });
+}
+
 pub fn uninstall_linux(id: &str) {
     let Some(c) = crate::linux_apps::by_id(id) else { return };
     let (id, pkg, name) = (id.to_string(), c.pkg.to_string(), c.name.to_string());
