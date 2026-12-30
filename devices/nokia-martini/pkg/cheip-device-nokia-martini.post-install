@@ -1,0 +1,140 @@
+#!/bin/sh
+# Boot logo and device name set at install time; skip cheip-bootfix's first
+# reboot (the Lumia MDP5/DSI takeover initialises the panel itself).
+C=/etc/plymouth/plymouthd.conf
+if ! grep -q "^Theme=cheip" "$C" 2>/dev/null; then
+	mkdir -p /etc/plymouth
+	printf '# Cheip OS boot logo (cheip-device-nokia-martini)\n[Daemon]\nTheme=cheip\n' > "$C"
+fi
+# Cheip 0.6.46 cheip-cmdline drops msm.vram= from the kernel command line and
+# expects cheip-gpu to load msm as a module with a modprobe option.  On the
+# 930 msm is built in (the DSI panel needs it from the first second), so the
+# carveout can only come from the command line: stop dropping it.
+if [ -f /usr/libexec/cheip/cheip-cmdline ] && grep -q '|msm\.vram=\*)' /usr/libexec/cheip/cheip-cmdline; then
+	sed -i 's/|msm\.vram=\*)/)/' /usr/libexec/cheip/cheip-cmdline
+fi
+mkdir -p /var/lib/cheip
+touch /var/lib/cheip/bootfix-rebooted
+if [ ! -s /var/lib/cheip/devname ]; then
+	printf 'Nokia Lumia 930\n' > /var/lib/cheip/devname
+fi
+# Future Android installs: keep Waydroid in single-window mode (see
+# 40-martini-waydroid.start: multi-window hides the keyboard and video).
+if [ -f /usr/libexec/cheip/cheip-helper ]; then
+	sed -i 's/persist\.waydroid\.multi_windows = true/persist.waydroid.multi_windows = false/g' \
+		/usr/libexec/cheip/cheip-helper 2>/dev/null || true
+fi
+# Lumia 930: pause Android media before Waydroid is frozen, so the audio HAL
+# closes the host ALSA PCM instead of leaving Cheip audio "Device or resource
+# busy" while Android sleeps.
+if [ -f /usr/libexec/cheip/cheip-helper ] && command -v python3 >/dev/null 2>&1 &&
+	! grep -q 'martini-pause-audio-before-freeze' /usr/libexec/cheip/cheip-helper; then
+	python3 - <<'PY'
+from pathlib import Path
+p = Path('/usr/libexec/cheip/cheip-helper')
+lines = p.read_text().splitlines(True)
+out = []
+done = False
+T = '\t\t\t\t'
+block = [
+    T + '# martini-pause-audio-before-freeze: Android audio would otherwise\n',
+    T + '# keep the host ALSA PCM open while frozen ("Device or resource busy")\n',
+    T + 'if [ "$(lxc-info -P /var/lib/waydroid/lxc -n waydroid -sH 2>/dev/null)" = "RUNNING" ] && \\\n',
+    T + '   [ -r /proc/asound/card0/pcm0p/sub0/status ] && \\\n',
+    T + "   head -n 1 /proc/asound/card0/pcm0p/sub0/status 2>/dev/null | grep -q '^state:'; then\n",
+    T + '\ttimeout 8 lxc-attach -P /var/lib/waydroid/lxc -n waydroid --clear-env -- /system/bin/input keyevent 127 >/dev/null 2>&1 || true\n',
+    T + '\ti=0\n',
+    T + '\twhile [ "$i" -lt 20 ] && [ -r /proc/asound/card0/pcm0p/sub0/status ] && \\\n',
+    T + "\t      head -n 1 /proc/asound/card0/pcm0p/sub0/status 2>/dev/null | grep -q '^state:'; do\n",
+    T + '\t\tsleep 0.2\n',
+    T + '\t\ti=$((i + 1))\n',
+    T + '\tdone\n',
+    T + 'fi\n',
+]
+for line in lines:
+    out.append(line)
+    if not done and line == '\t\t\tfreeze)\n':
+        out.extend(block)
+        done = True
+if done:
+    p.write_text(''.join(out))
+PY
+fi
+# Lumia 930: GNSS reception needs the modem in online mode (in low-power /
+# after boot it only emits empty NMEA with no satellites).  The stock helper
+# switched shutting-down/offline modems to low-power; switch to online instead.
+if [ -f /usr/libexec/cheip/cheip-helper ] && command -v python3 >/dev/null 2>&1 &&
+	! grep -q 'martini-gps-online' /usr/libexec/cheip/cheip-helper; then
+	python3 - <<'PY'
+from pathlib import Path
+p = Path('/usr/libexec/cheip/cheip-helper')
+s = p.read_text()
+old = '''\t\t\t\t\tif timeout 15 qmicli -p -d "$Q" --dms-get-operating-mode 2>/dev/null | grep -q "shutting-down\\|offline"; then
+\t\t\t\t\t\ttimeout 15 qmicli -p -d "$Q" --dms-set-operating-mode=low-power >/dev/null 2>&1
+\t\t\t\t\tfi
+'''
+new = '''\t\t\t\t\tM=$(timeout 15 qmicli -p -d "$Q" --dms-get-operating-mode 2>/dev/null | sed -n "s/.*Mode: '\\([^']*\\)'.*/\\1/p" | head -1)
+\t\t\t\t\t# martini-gps-online: GNSS reception needs online mode; low-power/offline emit empty NMEA
+\t\t\t\t\tif [ "$M" != online ]; then
+\t\t\t\t\t\ttimeout 15 qmicli -p -d "$Q" --dms-set-operating-mode=online >/dev/null 2>&1
+\t\t\t\t\t\tsleep 2
+\t\t\t\t\tfi
+'''
+if old in s:
+    s = s.replace(old, new, 1)
+    p.write_text(s)
+PY
+fi
+if [ -f /usr/libexec/cheip/cheip-helper ] && command -v python3 >/dev/null 2>&1 &&
+	! grep -q 'martini-slim-fix' /usr/libexec/cheip/cheip-helper; then
+	python3 - <<'PY'
+from pathlib import Path
+p = Path('/usr/libexec/cheip/cheip-helper')
+s = p.read_text()
+old = 'acmd 15 package disable-user --user 0 "$p" >/dev/null 2>&1'
+new = 'acmd 15 package disable-user --user 0 "$p" >/dev/null 2>&1 || true # martini-slim-fix'
+if old in s:
+    s = s.replace(old, new, 1)
+    s = s.replace('acmd 15 settings put global hide_error_dialogs 1 >/dev/null 2>&1',
+                  'acmd 15 settings put global hide_error_dialogs 1 >/dev/null 2>&1 || true', 1)
+    p.write_text(s)
+PY
+fi
+# Native ALSA sound recorder: point the Sound Recorder entry at the GTK4/GJS
+# app that records from the Lumia microphone (hw:0,3) instead of the GNOME
+# one which needs PulseAudio/PipeWire.
+SD=/usr/share/applications/org.gnome.SoundRecorder.desktop
+if [ -f "$SD" ] && ! grep -q '^Exec=/usr/bin/cheip-sound-recorder' "$SD"; then
+	sed -i 's|^Exec=.*|Exec=/usr/bin/cheip-sound-recorder|' "$SD"
+fi
+# An Android already set up: patch its config now; the boot script also
+# repairs it and refreshes waydroid_base.prop if needed.
+C=/var/lib/waydroid/waydroid.cfg
+if [ -f "$C" ] && grep -q '^persist\.waydroid\.multi_windows = true' "$C"; then
+	sed -i 's/^persist\.waydroid\.multi_windows.*/persist.waydroid.multi_windows = false/' "$C"
+	command -v waydroid >/dev/null 2>&1 && waydroid upgrade --offline >/dev/null 2>&1 || true
+fi
+# local.d runs the sensor gain, the ADSP fallback and the delayed
+# iio-sensor-proxy start at boot. martini-adsp loads the ADSP before the
+# shell so the accelerometer exists when the shell reads it for Settings;
+# iio-sensor-proxy is started later from 20-martini-audio.start so an
+# orientation event cannot arrive during the shell's first frames.
+# Apply the Waydroid single-window/audio fixes now when Android was already
+# set up before this package upgrade (also adds the LXC mounts and ALSA conf).
+if [ -x /etc/local.d/40-martini-waydroid.start ]; then
+	/etc/local.d/40-martini-waydroid.start >/dev/null 2>&1 || true
+fi
+if command -v rc-update >/dev/null 2>&1; then
+	rc-update add local default >/dev/null 2>&1 || true
+	rc-update add martini-adsp default >/dev/null 2>&1 || true
+	rc-update add martini-gps default >/dev/null 2>&1 || true
+	rc-update add martini-key-haptic default >/dev/null 2>&1 || true
+	rc-update del iio-sensor-proxy default >/dev/null 2>&1 || true
+fi
+# Native Sound Recorder writes to ~/Music. The base user skeleton can leave
+# Music/Documents/Downloads owned by root:storage, which the cheip user cannot
+# write; hand the shared folders back to the user.
+for d in Music Documents Downloads; do
+	[ -d "/home/cheip/$d" ] && chown -R cheip:cheip "/home/cheip/$d"
+done
+exit 0
