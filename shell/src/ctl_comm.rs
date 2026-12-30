@@ -566,6 +566,10 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
     });
     p.on_import_contacts(move || {
         let Some(ui) = crate::controller::ui_handle() else { return };
+        // (the web demo has no files to pick from)
+        #[cfg(not(feature = "native"))]
+        crate::controller::toast(&ui, "Not in the demo");
+        #[cfg(feature = "native")]
         crate::ctl_pick::ask(&ui, &crate::i18n::tr("Import contacts"), false, false, "Downloads", |files| {
             if let Some(path) = files.and_then(|f| f.into_iter().next()) {
                 import_vcf(std::path::PathBuf::from(path));
