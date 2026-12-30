@@ -25,6 +25,8 @@ jobs:
       - name: Open an app
         run: |
           mkdir -p out && chmod 777 out
+          # Ubuntu's own limit on sandboxes without root; no phone has it
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           docker run --rm --privileged -v "$PWD:/src:ro" -v "$PWD/out:/out" alpine:edge sh /src/tools/bridge_test.sh
       - uses: actions/upload-artifact@v4
         if: always()

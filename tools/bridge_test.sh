@@ -5,7 +5,7 @@ APK=${1:-https://f-droid.org/repo/org.happysanta.gd_29.apk}
 M=https://dl-cdn.alpinelinux.org/alpine/edge
 printf '%s\n' "$M/main" "$M/community" "@cheip-bridge $M/testing" > /etc/apk/repositories
 apk update -q
-apk add -q bubblewrap sway grim jq curl dbus font-dejavu mesa-dri-gallium mesa-egl mesa-gles adwaita-icon-theme procps
+apk add -q bubblewrap sway grim jq curl dbus font-dejavu mesa-dri-gallium mesa-egl mesa-gles adwaita-icon-theme procps imagemagick
 before=$(apk info -s 2>/dev/null | awk '/^[0-9]/ {s+=$1} END {print s}' || true)
 apk add android-translation-layer@cheip-bridge | tee /out/packages.txt | tail -n 3
 test -x /usr/bin/android-translation-layer
@@ -46,4 +46,7 @@ R
 chmod +x /home/cheip/run.sh
 su cheip -c 'dbus-run-session ~/run.sh' 2>&1 | tee /out/result.txt || true
 cp /tmp/*.log /tmp/*.png /out/ 2>/dev/null || true
+for f in sway first second; do echo "== $f"; tail -n 40 /tmp/$f.log 2>/dev/null || true; done
+# the picture, small, in the log too: base64 of a JPEG
+if [ -s /tmp/second.png ]; then echo "== picture"; magick /tmp/second.png -resize 270x -quality 60 jpg:- | base64 -w 0; echo; fi
 grep -q "window 'org" /out/result.txt
