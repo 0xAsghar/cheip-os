@@ -95,6 +95,25 @@ jobs:
           pmbootstrap config hostname cheip-lavender
           echo "WORK=$(pmbootstrap config work)" >> "$GITHUB_ENV"
           echo "APORTS=$(pmbootstrap config aports)" >> "$GITHUB_ENV"
+      - name: "Pre-fetch kernel source into pmbootstrap distfiles (codeload can 429)"
+        run: |
+          mkdir -p "$WORK/cache_distfiles"
+          T="$WORK/cache_distfiles/linux-v7.2.15-sdm660.tar.gz"
+          URL="https://github.com/sdm660-mainline/linux/archive/refs/tags/v7.2.15-sdm660.tar.gz"
+          ok=0
+          for i in 1 2 3 4 5; do
+            if curl -fL --connect-timeout 20 --speed-time 60 --speed-limit 1024 -o "$T.part" "$URL"; then ok=1; break; fi
+            echo "archive download attempt $i failed; retrying in $((i*5))s"
+            sleep $((i*5))
+          done
+          if [ "$ok" != 1 ]; then
+            echo "archive download failed; cloning the tag and archiving it instead"
+            rm -rf /tmp/linux-src
+            git clone --depth 1 --branch v7.2.15-sdm660 https://github.com/sdm660-mainline/linux.git /tmp/linux-src
+            git -C /tmp/linux-src archive --format=tar.gz --prefix=linux-7.2.15-sdm660/ -o "$T.part" v7.2.15-sdm660
+          fi
+          mv "$T.part" "$T"
+          ls -lh "$T"
       - name: "Signing key (throwaway: no CHEIP_APK_KEY in this fork)"
         run: |
           mkdir -p "$WORK/config_abuild" "$WORK/config_apk_keys"
