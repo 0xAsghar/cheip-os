@@ -27,20 +27,18 @@ jobs:
         run: |
           VER="$(tr -d ' \n' < RELEASE)"
           sed -i "0,/^version = .*/s//version = \"$VER\"/" shell/Cargo.toml
-      - name: Alpine edge aarch64 sysroot (generic ARMv8.0 for Kryo 260)
-        run: sh devices/xiaomi-lavender/build/cross-sysroot-aarch64.sh "$PWD/sysroot"
+      - name: "Alpine edge sysroot (generic aarch64: -mcpu=cortex-a53, ARMv8.0)"
+        run: sh scripts/cross-sysroot.sh "$PWD/sysroot"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: |
-            shell
-            apps/calc
+          workspaces: shell
           prefix-key: v2-u2404
-          shared-key: aarch64-lavender-v80-skia
+          shared-key: aarch64-skia
       - name: Build cheip-shell (Skia, aarch64, ARMv8.0)
-        run: sh devices/xiaomi-lavender/build/cross-shell-aarch64.sh sysroot cheip-shell-aarch64 strip
+        run: sh scripts/cross-shell.sh sysroot "cheip-shell-$CHEIP_ARCH" strip
       - uses: actions/upload-artifact@v4
         with:
           name: cheip-shell-aarch64
