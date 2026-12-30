@@ -72,3 +72,15 @@ CONFIG_TOUCHSCREEN_HIMAX_HX83112B=y
 CONFIG_PSTORE_CONSOLE=y
 CONFIG_PSTORE_PMSG=y
 CONFIG_PSTORE_BLK=y
+
+## Camaras (E119): sensores hi846 (i2c2 0x20) y gc08a3 (i2c4 0x31) en el bus
+## con offset de canal; el driver v4l2 y los sensores van built-in porque los
+## proveen los drivers de seninf/CAMSV que se portaran despues.
+CONFIG_MEDIA_SUPPORT=y
+CONFIG_VIDEO_DEV=y
+CONFIG_V4L2_FWNODE=y
+CONFIG_V4L2_ASYNC=y
+CONFIG_V4L2_CCI_I2C=y
+CONFIG_DVB_CORE=y
+CONFIG_VIDEO_HI846=y
+CONFIG_VIDEO_GC08A3=y

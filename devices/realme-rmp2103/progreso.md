@@ -23,6 +23,8 @@ experimento desde E71). Las fotos estan en `evidencias/`.
 | Tactil dedos apoyados | E112 | Driver himax (patch 0006 con cabecera): diferir 20 ms el suelte de un frame vacio (num_points 0/0xff) y cancelarlo si llega un frame con puntos; cache sin traza LD_PRELOAD | 4 toques con hasta 3 dedos a la vez, tracking ids 0..3 sin huecos, 0 pares up/down fantasma (E111 tenia 41 down en 8 s y reaperturas a 8 ms); sesion de 4.9 s sin avisos de lag; 0xED una vez; e2fsck limpio, 7091 bloques libres. Usuario: "mucho mejor, seguimos" | si |
 | Shell sin lag | E113 | Page flip asincrono en el backend vendor del shell (DisplayEventSource calloop, page_flip_pending, swap_buffers sin espera) y diagnostico pasivo (glReadPixels, DRM, backlight) | El shell pinta con flips flipped=true y GL no negro; DSI/DRM activos y bl_power=0 con screen_timeout=5. La pantalla negra de E113 no era del page flip: E116 demostro que al kernel E112 le faltaba el brillo DCS por el patch 0004 incompleto. Parche vendor guardado fuera del repo y revertido | no confirmado |
 | Pantalla negra | E114..E116 | Aislar la pantalla negra con cache/boot E112 exactos, SSH y backlight forzado; revisar el kernel y el patch del panel | E114 (cache y boot E112 exactos) y E115 (SSH, IPv4 y backlight forzado) siguen negros; Android E72 se ve. E116: patch 0004 sin has_backlight/secuencia stock/LUT; el kernel E112 solo tenia sgm37604a (sin ACK en I2C). Kernel E116 desde ~/mt6768 con tactil E112 registra 14014000.dsi.0 (4095/3840) y el usuario confirma "Si, se ve la interfaz". Patch 0004 y APKBUILD actualizados | hecho |
+| Camaras: sensores | E118 | Identificar en Android vivo los sensores, buses, MCLK, GPIO y reguladores | Trasera hi846a_mipi_raw (id 0x4608) en i2c2, 4 lanes, 24 MHz, reset GPIO97; frontal gc08a3b_mipi_raw (id 0x8a3) en i2c4, 4 lanes, 26 MHz, reset GPIO102; MCLK GPIO99/100; vcama1/vcama2, vcamd y vcamio. Mainline tiene drivers hi846/gc08a3 pero desactivados; falta host MTK de camara y libcamera | datos tomados |
+| Camaras: probe | E119 | Activar media/sensores y anadir cam0/cam1 al DTS; diagnosticar el timeout de i2c2/i2c4 y el endpoint de gc08a3 | Causa del timeout: i2c2/i2c3/i2c4 tienen la ventana del AP en base+0x100 (ch_offset_default en el dtbo); parche 0008 anade mediatek,ch-offset y 0007 lo pone en el dtsi. Parche 0009 relaja el endpoint de gc08a3. Kernel E119e: hi846 lee chip id 08 46 (4 lanes) y gc08a3 queda enlazado; IRQ 107/109 cuentan. Sin /dev/v4l-subdev, falta seninf/CAMSV y libcamera | sensores probados; captura pendiente |
 
 ## Que fallo y por que
 
@@ -32,6 +34,13 @@ experimento desde E71). Las fotos estan en `evidencias/`.
 - El SPI no creaba el hijo del tactil sin `mediatek,pad-select`.
 - El SGM37604A nunca da ACK en I2C. El brillo real es DCS del panel.
 - El primer `cheip-conn.sh` bloqueaba el init; se dejo en segundo plano.
+- I2C de camaras (E119): i2c2/i2c4 daban timeout -110 y sus registros no
+  aceptaban escrituras. No era clock ni reset: el dtbo de fabrica declara
+  `ch_offset_default = 0x100` en i2c2/i2c3/i2c4 (ventana por canal; la base
+  es del arbitro/CCU). El driver escribia en base+0 y se ignoraba. Con la
+  propiedad `mediatek,ch-offset` y el offset en el dtsi, ambos sensores
+  hacen probe. gc08a3 exigia un endpoint remoto disponible; el parche 0009
+  usa `FWNODE_GRAPH_DEVICE_DISABLED` hasta tener seninf.
 - El tactil se leia al reves. El driver usa `touchscreen_report_pos()`, que
   respeta `touchscreen-inverted-x/y` y `touchscreen-swapped-x-y`; el nodo
   tactil del patch 0007 no tenia ninguna y hacian falta las dos: inverted-y
@@ -127,14 +136,16 @@ experimento desde E71). Las fotos estan en `evidencias/`.
    gadget como parte de la instalacion estandar.
 4. Autorotacion automatica: sin driver SCP no hay; E109 deja horizontal por
    defecto con interruptor manual, ya confirmado por el usuario.
-5. Carga (SGM41510 y WT6670F), audio, suspend y camara.
+5. Carga (SGM41510 y WT6670F), audio, suspend y camara (E119 ya hace
+   probe de hi846 y gc08a3; falta portar PHY CSI-2, seninf, CAMSV y
+   anadir libcamera/libcamerasrc).
 6. Instalacion estandar de `install.json` con la imagen de sistema, que no se
    ha probado de principio a fin. El build aarch64 en la nube todavia no esta
    verde; las pruebas usan un rootfs local en `cache`.
 
 ## Estado de la tablet
 
-La tablet esta en Cheip OS E116: boot `work-e116/boot-rmp2103-e116.img`
-(sha256 537974a1...) y cache E115 (`work-e115/cache-e115.img`, modificada en
+La tablet esta en Cheip OS E119e: boot `work-e119e/boot-rmp2103-e119e.img`
+(sha256 b4b10f05...) y cache E115 (`work-e115/cache-e115.img`, modificada en
 runtime con screen_timeout=5 y prefs de usuario). Para volver desde fastboot:
 flashear ese boot y esa cache. Android E72 se probo visible en E114/E115.

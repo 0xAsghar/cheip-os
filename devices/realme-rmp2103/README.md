@@ -137,12 +137,12 @@ I read these values from the tablet with root and adb.
   test (4.9 s, up to three fingers at once) the raw log has 4 down and 4 up,
   tracking ids 0 to 3 without gaps and no phantom pairs; no libinput lag
   warning appeared in that short session. The user confirmed E112: "mucho
-  mejor, seguimos". E118 identified the camera sensors in live Android: rear hi846a_mipi_raw (id 0x4608, i2c2, MCLK 24 MHz) and front gc08a3b_mipi_raw (id 0x8a3, i2c4, MCLK 26 MHz); mainline still has no MTK camera host driver.
+  mejor, seguimos". E118 identified the camera sensors in live Android: rear hi846a_mipi_raw (id 0x4608, i2c2, MCLK 24 MHz) and front gc08a3b_mipi_raw (id 0x8a3, i2c4, MCLK 26 MHz). E119 made both sensors probe in mainline: i2c2/i2c3/i2c4 keep the AP register window at offset 0x100 (mediatek,ch-offset, like ch_offset_default in the stock dtbo), so hi846 reads chip id 08 46 on i2c2 and gc08a3 binds on i2c4. There is still no MTK camera host driver or libcamera, so capture is pending.
 
 ## What I tried
 
-`experimentos.md` has the full log (E1 to E116), `reportes/` has the reports
-for E71 to E118, and `progreso.md` summarizes each phase, what failed and what
+`experimentos.md` has the full log (E1 to E119), `reportes/` has the reports
+for E71 to E119, and `progreso.md` summarizes each phase, what failed and what
 is left.
 
 - Boot bring-up (E1 to E36): lk checks the boot header and applies the dtbo
