@@ -5,8 +5,13 @@ built from the stock dtbo, mt6768-mainline and the tablet itself.
 It needs the SoC label in mt6768.dtsi and the lk-compat dtsi with the
 nodes the MediaTek lk looks for before it starts the kernel.
 
+Since E119 the board DTS also describes both camera sensors (hi846 on
+i2c2 0x20 and gc08a3 on i2c4 0x31), and mt6768.dtsi gives i2c2/i2c3/i2c4
+their AP channel offset (mediatek,ch-offset = 0x100), matching the stock
+dtbo (ch_offset_default).
+
 diff --git a/arch/arm64/boot/dts/mediatek/mt6768-realme-rmp2103-lk-compat.dtsi b/arch/arm64/boot/dts/mediatek/mt6768-realme-rmp2103-lk-compat.dtsi
-new file mode 100644
+new file mode 100755
 index 000000000..b658a986e
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6768-realme-rmp2103-lk-compat.dtsi
@@ -194,11 +199,11 @@ index 000000000..b658a986e
 +	};
 +};
 diff --git a/arch/arm64/boot/dts/mediatek/mt6768-realme-rmp2103.dts b/arch/arm64/boot/dts/mediatek/mt6768-realme-rmp2103.dts
-new file mode 100644
-index 000000000..b2aadfb6c
+new file mode 100755
+index 000000000..9069e67f3
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6768-realme-rmp2103.dts
-@@ -0,0 +1,660 @@
+@@ -0,0 +1,770 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * realme Pad - RMP2103 (MediaTek MT8786 / MT6768 family)
@@ -448,6 +453,75 @@ index 000000000..b2aadfb6c
 +	};
 +};
 +
++/* Camaras (E119): trasera Hi-846A en i2c2 0x20 y frontal GC08A3B en
++ * i2c4 0x31, identificadas en Android vivo (E118). Solo probe de momento:
++ * faltan PHY CSI-2, seninf, CAMSV y libcamera. Los
++ * reguladores, GPIO y buses vienen del dtbo de fabrica:
++ *   cam0: i2c2, MCLK GPIO99 (CMMCLK0, 24 MHz), reset GPIO97, vcama1,
++ *         vcamd, vcamio
++ *   cam1: i2c4, MCLK GPIO100 (CMMCLK1, 26 MHz), reset GPIO102, vcama2,
++ *         vcamd, vcamio
++ */
++&i2c2 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&i2c2_pins>;
++	status = "okay";
++
++	cam0: camera@20 {
++		compatible = "hynix,hi846";
++		reg = <0x20>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&cam0_pins>;
++		clocks = <&topckgen CLK_TOP_CAMTG_SEL>;
++		assigned-clocks = <&topckgen CLK_TOP_CAMTG_SEL>;
++		assigned-clock-rates = <24000000>;
++		clock-frequency = <24000000>;
++		reset-gpios = <&pio 97 GPIO_ACTIVE_LOW>;
++		vddio-supply = <&mt6358_vcamio_reg>;
++		vdda-supply = <&mt6358_vcama1_reg>;
++		vddd-supply = <&mt6358_vcamd_reg>;
++		status = "okay";
++
++		port {
++			hi846_out: endpoint {
++				clock-lanes = <0>;
++				data-lanes = <1 2 3 4>;
++				link-frequencies = /bits/ 64 <80000000 200000000>;
++			};
++		};
++	};
++};
++
++&i2c4 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&i2c4_pins>;
++	status = "okay";
++
++	cam1: camera@31 {
++		compatible = "galaxycore,gc08a3";
++		reg = <0x31>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&cam1_pins>;
++		clocks = <&topckgen CLK_TOP_CAMTG1_SEL>;
++		assigned-clocks = <&topckgen CLK_TOP_CAMTG1_SEL>;
++		assigned-clock-rates = <26000000>;
++		clock-frequency = <26000000>;
++		reset-gpios = <&pio 102 GPIO_ACTIVE_LOW>;
++		avdd-supply = <&mt6358_vcama2_reg>;
++		dvdd-supply = <&mt6358_vcamd_reg>;
++		dovdd-supply = <&mt6358_vcamio_reg>;
++		status = "okay";
++
++		port {
++			gc08a3_out: endpoint {
++				clock-lanes = <0>;
++				data-lanes = <1 2 3 4>;
++				link-frequencies = /bits/ 64 <336000000 207000000>;
++			};
++		};
++	};
++};
++
 +/* eMMC, taken from the realme C3 board with the same SoC and PMIC. */
 +&mmc0 {
 +	bus-width = <8>;
@@ -507,6 +581,47 @@ index 000000000..b2aadfb6c
 +			pinmux = <PINMUX_GPIO133__FUNC_MSDC0_RSTB>;
 +			drive-strength = <4>;
 +			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
++		};
++	};
++
++	/* E119: camaras. MCLK del sensor (GPIO99/100, CMMCLK0/1) y reset
++	 * (GPIO97/102) como en el dtbo de fabrica (fragment@50). I2C2 e I2C4
++	 * en GPIO103/104 y GPIO105/106. */
++	cam0_pins: cam0-pins {
++		pins-mclk {
++			pinmux = <PINMUX_GPIO99__FUNC_CMMCLK0>;
++			drive-strength = <2>;
++		};
++
++		pins-rst {
++			pinmux = <PINMUX_GPIO97__FUNC_GPIO97>;
++		};
++	};
++
++	cam1_pins: cam1-pins {
++		pins-mclk {
++			pinmux = <PINMUX_GPIO100__FUNC_CMMCLK1>;
++			drive-strength = <2>;
++		};
++
++		pins-rst {
++			pinmux = <PINMUX_GPIO102__FUNC_GPIO102>;
++		};
++	};
++
++	i2c2_pins: i2c2-pins {
++		pins-bus {
++			pinmux = <PINMUX_GPIO103__FUNC_SCL2>,
++				 <PINMUX_GPIO104__FUNC_SDA2>;
++			bias-pull-up;
++		};
++	};
++
++	i2c4_pins: i2c4-pins {
++		pins-bus {
++			pinmux = <PINMUX_GPIO105__FUNC_SCL4>,
++				 <PINMUX_GPIO106__FUNC_SDA4>;
++			bias-pull-up;
 +		};
 +	};
 +
@@ -860,7 +975,7 @@ index 000000000..b2aadfb6c
 +	status = "okay";
 +};
 diff --git a/arch/arm64/boot/dts/mediatek/mt6768.dtsi b/arch/arm64/boot/dts/mediatek/mt6768.dtsi
-index ec6e1309c..27fa71dd1 100644
+index ec6e1309c..887e46485 100644
 --- a/arch/arm64/boot/dts/mediatek/mt6768.dtsi
 +++ b/arch/arm64/boot/dts/mediatek/mt6768.dtsi
 @@ -1425,7 +1425,7 @@ psci {
@@ -872,3 +987,28 @@ index ec6e1309c..27fa71dd1 100644
  		compatible = "simple-bus";
  		ranges;
  		#address-cells = <2>;
+@@ -1870,6 +1870,8 @@ i2c2: i2c@11009000 {
+ 			reg = <0 0x11009000 0 0x1000>,
+ 			      <0 0x11000180 0 0x180>;
+ 			interrupts = <GIC_SPI 107 IRQ_TYPE_LEVEL_LOW>;
++			/* AP channel window; base is arbiter/CCU (stock dtbo) */
++			mediatek,ch-offset = <0x100>;
+ 			clocks = <&infracfg_ao CLK_INFRA_I2C_AP>,
+ 				 <&infracfg_ao CLK_INFRA_AP_DMA>;
+ 			clock-names = "main", "dma";
+@@ -1951,6 +1953,7 @@ i2c3: i2c@1100f000 {
+ 			reg = <0 0x1100f000 0 0x1000>,
+ 			      <0 0x11000300 0 0x100>;
+ 			interrupts = <GIC_SPI 108 IRQ_TYPE_LEVEL_LOW>;
++			mediatek,ch-offset = <0x100>;
+ 			clocks = <&infracfg_ao CLK_INFRA_I2C_AP>,
+ 				 <&infracfg_ao CLK_INFRA_AP_DMA>;
+ 			clock-names = "main", "dma";
+@@ -1980,6 +1983,7 @@ i2c4: i2c@11011000 {
+ 			reg = <0 0x11011000 0 0x1000>,
+ 			      <0 0x11000400 0 0x180>;
+ 			interrupts = <GIC_SPI 109 IRQ_TYPE_LEVEL_LOW>;
++			mediatek,ch-offset = <0x100>;
+ 			clocks = <&infracfg_ao CLK_INFRA_I2C_AP>,
+ 				 <&infracfg_ao CLK_INFRA_AP_DMA>;
+ 			clock-names = "main", "dma";

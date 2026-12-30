@@ -27,7 +27,9 @@ Patches in this folder, applied in order:
 | `0004-drm-panel-himax-hx83102-add-realme-rmp2103-hx83.patch` | Panel entry for the Himax HX83 on this tablet |
 | `0005-backlight-add-sgm37604a-driver.patch` | SGM37604A backlight driver from the experiments; the working backlight is the panel DCS one, see README |
 | `0006-input-touchscreen-himax-hx83102e.patch` | Himax HX83102E touchscreen driver on SPI2 (E112: defers empty-frame release 20 ms) |
-| `0007-arm64-dts-mediatek-add-realme-rmp2103.patch` | Board DTS for the realme Pad RMP2103 |
+| `0007-arm64-dts-mediatek-add-realme-rmp2103.patch` | Board DTS for the realme Pad RMP2103, with both camera sensors and the AP channel offset on i2c2/i2c3/i2c4 (E119) |
+| `0008-i2c-mediatek-add-channel-offset.patch` | Optional `mediatek,ch-offset` on MTK I2C so i2c2/i2c4 use the AP register window at +0x100 (E119) |
+| `0009-media-i2c-gc08a3-endpoint-without-remote.patch` | Let gc08a3 parse its endpoint without an available remote until seninf is ported (E119) |
 
 The stock tree is Android 11, kernel 4.14.186. Realme's `ro.boot.hardware` says
 `mt8786` and `ro.board.platform` says `mt6768`, so the mainline work follows

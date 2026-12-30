@@ -1877,3 +1877,26 @@ estan en `datos/`, fuera de git). Resumen:
   Datos en datos/2026-12-30-e118-android-camaras/. Reporte
   reportes/2026-12-30-camaras-sensores-e118.md. Android restaurado a
   Cheip OS E116.
+
+- E119: probe de las dos camaras en mainline. Se activaron los drivers
+  media/sensores (MEDIA_SUPPORT, VIDEO_DEV, V4L2_FWNODE, V4L2_ASYNC,
+  V4L2_CCI_I2C, DVB_CORE, VIDEO_HI846, VIDEO_GC08A3) y se anadieron cam0
+  (hi846, i2c2 0x20) y cam1 (gc08a3, i2c4 0x31) al DTS con pinctrl,
+  reguladores y clocks. E119: hi846 daba timeout -110 y gc08a3 "endpoint
+  node not found". E119b: pinctrl/pull-ups y nodo provisional csi-rx;
+  gc08a3 quedaba en deferred probe por /csi-rx y hi846 seguia en timeout.
+  Modulos out-of-tree desde /mnt: en i2c2/i2c4 solo aceptaban SLAVE_ADDR
+  e INTR_MASK, el DMA se programaba sin IRQ; gates de infracfg ON y
+  resets a 0 no cambiaban nada. Causa: el dtbo de fabrica da
+  ch_offset_default=0x100 (y ch_offset_ccu=0x200) a i2c2/i2c3/i2c4,
+  ventana de registros por canal; la del AP es base+0x100. Un modulo
+  confirmo que en base+0x100 todas las escrituras se quedan (tambien con
+  los gates apagados). Arreglo: propiedad DT mediatek,ch-offset en
+  mtk_i2c_probe (parche 0008) y 0x100 en i2c2/i2c3/i2c4 de mt6768.dtsi
+  (parche 0007). gc08a3 usa FWNODE_GRAPH_DEVICE_DISABLED (parche 0009)
+  para no exigir endpoint remoto. Kernel E119e: hi846 lee chip id 08 46
+  (4 mipi lanes) y gc08a3 queda enlazado en i2c4; IRQ 107/109 cuentan.
+  Sin /dev/v4l-subdev: falta seninf/CAMSV y libcamera. Reporte
+  reportes/2026-12-30-camaras-probe-e119.md; datos en
+  datos/2026-12-30-e119-camaras-probe/. Boot E119e sha256 b4b10f05...,
+  flasheado; tablet en Cheip OS E119e.
