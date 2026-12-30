@@ -7,9 +7,11 @@ Status: **port in progress / bring-up**. Mainline Linux boots from the stock
 OnePlus LK, and a Cheip OS image is installed on `userdata` with USB NCM
 networking/SSH (`user@172.16.42.1`). Display, touch, the Panfrost GPU and
 Cheip shell, USB networking, charging, the BQ28Z610 battery fuel gauge,
-Wi-Fi, Bluetooth, speaker audio and haptics work; microphone/headset audio,
-modem, camera, sensors/NFC and suspend are still missing. It is not yet
-installable through the Cheip OS installer.
+Wi-Fi, Bluetooth, speaker audio, microphone capture, haptics, the alert
+slider, s2idle suspend and the modem (SIM registration, IPv4 mobile data
+and SMS sending) work; calls, earpiece/headset audio, camera, ambient-light/
+proximity sensors and NFC are still missing. It is not yet installable
+through the Cheip OS installer.
 
 ## Hardware notes
 
@@ -55,6 +57,17 @@ installable through the Cheip OS installer.
   `/lib/firmware/postmarketos` paths. No vendor blobs are committed to the
   repository. NetworkManager is configured to manage `wlan0` only (`wlan1`,
   `ap0` and `p2p0` are unmanaged).
+- Suspend: the kernel supports s2idle (`echo freeze`). Only the MT6358
+  PMIC IRQ is armed as a wakeup source, covering the RTC alarm and the
+  power/volume keys. The touch driver suspends safely with its optional
+  regulators guarded, and the MTK WiFi AXI host IRQ is deliberately not
+  armed for system wakeup (WoW is not implemented yet) so firmware
+  interrupts do not abort suspend; normal WiFi IRQ handling continues
+  after resume. `/usr/libexec/cheip/cheip-sleep` (shipped in
+  `cheip-device-oneplus-denniz`) is called by the Cheip shell for automatic
+  sleep when the screen is off: it sets the RTC wakealarm, refuses while
+  plugged in, while sound/flashlight/packages are active, restores the
+  backlight off state on RTC wake, and wakes the screen on power key.
 - Boot chain: OnePlus LK loads `boot` and applies its signed `dtbo`
   (entry 2) to the DTB. The stock dtbo must stay flashed; the base DTS
   carries the 29 dummy labels its fixups reference, and must **not** have
@@ -88,19 +101,51 @@ Works in mainline 7.3.3 + postmarketOS edge (console/openrc):
   `bluez-openrc`, `bluez-btmgmt` installed for testing)
 - Audio: dual NXP TFA9874 speaker amps on I2C8 (`0x34`, `0x37`, revision
   `0x0c74`) driven by AFE I2S3 through a `mediatek,mt6893-denniz-mt6359`
-  sound card (`mt6893_mt6359`); 48 kHz S16_LE stereo test tone is audible.
-  MT6359 PMIC codec child node added; microphone/headset routing not tested
+  sound card (`mt6893_mt6359`); 48 kHz S16_LE stereo playback works with
+  the original TFA9874 driver (patch 0010). `denniz-audio.start` restores the
+  volatile I2S3 mixer routes after each boot, and `50-denniz.conf` provides
+  a 48 kHz S16_LE dmix default so the shell player, browser and system sounds
+  can share `hw:0,0`. The MT6359 PMIC codec is wired through MTKAIF; main
+  microphone capture (`UL1`/ADDA) is verified. Earpiece/TFA channel
+  selection and call downlink/uplink routing are still being finished.
+- Modem: MD1 through the mainline CCCI/CCIF/DPMAIF/SCP stack (patch 0022),
+  with the stock R_11 SCP mailbox tables, MT6315 modem rails, a private
+  modem filesystem working copy and the audited RPC policy. After the bring-up
+  helper starts SCP and MD (`takeover`, `on`, `release-with-dl`), the modem
+  reaches HS2/CCISM state 5, the SIM registers (`AT+CPIN? READY`,
+  `AT+CEREG: 3,1`), IPv4 mobile data passes DNS/TCP/ping and SMS sending
+  succeeds (`+CMGS`). ModemManager AT integration and boot-time automation
+  are not wired yet; voice calls are still under bring-up.
+- Suspend/s2idle: automatic sleep via `cheip-sleep` (Cheip shell helper),
+  wakes on RTC alarms and power/volume keys, WiFi reconnects and passes
+  traffic after resume; screen stays on when woken by the power key
 - Haptics: Awinic AW8697 LRA driver on I2C9 (`0x5a`), reset GPIO110,
   IRQ GPIO135. Chip ID reads `0x97`, F0 calibration trims to `0x09`, and
   FF_RUMBLE effects drive the motor (checked by reading GLBSTATE 0x07 while
   playing). I2C9 uses `imp_iic_wrap_e` clock index 1 and the shared APDMA
   clock `0x49`; the vendor DT's index 2 / DMA index `0x70` do not exist in
   the mainline clock providers.
+- Alert slider: two Magnachip **MXM1120** Hall sensors on I2C9 (`0x0c`
+  down, `0x0d` up), already present in the stock dtbo merge. The mainline
+  driver powers them, initialises the 80 Hz 10-bit measurement mode, polls
+  every 100 ms while awake and reports top/middle/bottom as `EV_ABS`
+  `ABS_SND_PROFILE` (`SILENT`/`VIBRATE`/`RING`). The `up - down` raw
+  difference is about +70 at the top, +3 in the middle and -67 at the
+  bottom; a 30-count threshold with a two-sample debounce selects the
+  position. Polling is disabled during s2idle and restarted on resume;
+  `/sys/bus/i2c/devices/9-000c/raw` and `9-000d/raw` show the raw values.
+  The front ambient-light/proximity sensor is a **TCS3701** handled by the
+  MTK SCP sensor hub/NanoHub firmware, and the MN29005 rear ALS node in the
+  dtbo has `available_sensor = <0>` on this project, so no AP-I2C light
+  sensor is populated.
 - Minimal bring-up initramfs with ACM serial console + RNDIS shell
 
 Missing / not ported yet:
 
-- microphone/headset/call audio, modem/calls, camera, sensors, NFC, deep sleep
+- calls and earpiece/headset/call audio, ModemManager/boot-time modem
+  automation, camera, ambient-light and proximity sensors (TCS3701 behind
+  the MTK SCP sensor hub/NanoHub), NFC, deep SoC suspend (s2idle works;
+  WiFi WoW/broad wakeup not implemented)
 - installer/release integration: the Cheip OS shell runs locally on the
   device, but the port is not yet built and tested as an official image
 
@@ -116,7 +161,7 @@ Missing / not ported yet:
   package: deviceinfo (mainline boot image layout, split gzip initramfs),
   kernel cmdline, and the initramfs NVRAM/firmware hooks.
 - [`pkg/`](pkg): `cheip-device-oneplus-denniz` package (shell display
-  settings).
+  settings and `cheip-sleep` automatic sleep helper).
 - [`install.json`](install.json): fastboot install steps (keep the stock
   dtbo; write only `boot` and `userdata`).
 - [`kernel/`](kernel): numbered kernel patches against
@@ -128,8 +173,11 @@ Missing / not ported yet:
   fix, MediaTek v2 DSI late-panel fixes, MT6360 charger enable, BQ28Z610
   fuel gauge, TFA9874 speaker amps, AW8697 haptics, the Panfrost G77
   product-ID fix, a longer NVRAM staging retry window so the built-in
-  connsys drivers pick up the blobs staged by the initramfs hook, and
-  MT6893 WFDMA TX-ring restoration after deep sleep for WPA2 data TX.
+  connsys drivers pick up the blobs staged by the initramfs hook, MT6893
+  WFDMA TX-ring restoration after deep sleep for WPA2 data TX, touch
+  suspend/resume optional-regulator guards, keeping the WiFi host IRQ out
+  of the wakeup path so s2idle suspends reliably, and the MXM1120 alert
+  slider driver.
 
 ## Install
 
