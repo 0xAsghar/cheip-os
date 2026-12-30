@@ -1136,7 +1136,9 @@ pub fn app_file(app: &str, path: &std::path::Path) -> std::path::PathBuf {
 /// fonts) is readable
 fn own_home(app: &str) -> Vec<String> {
     let Some((home, own)) = homes(app) else { return Vec::new() };
-    if std::fs::create_dir_all(&own).is_err() {
+    // (with .local/share in it: Cheip Bridge's engine makes its folder there
+    // and stops when that one is missing)
+    if std::fs::create_dir_all(own.join(".local/share")).is_err() {
         return Vec::new();
     }
     let p = |x: &std::path::Path| x.to_string_lossy().to_string();

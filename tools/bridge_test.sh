@@ -10,13 +10,13 @@ before=$(apk info -s 2>/dev/null | awk '/^[0-9]/ {s+=$1} END {print s}' || true)
 apk add android-translation-layer@cheip-bridge | tee /out/packages.txt | tail -n 3
 test -x /usr/bin/android-translation-layer
 adduser -D cheip
-su cheip -c 'mkdir -p ~/bridge ~/own'
+su cheip -c 'mkdir -p ~/bridge ~/own/.local/share'
 curl -fsSL "$APK" -o /home/cheip/bridge/app.apk
 cat > /home/cheip/run.sh <<'R'
 #!/bin/sh
 export XDG_RUNTIME_DIR=/tmp/run WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
 mkdir -p $XDG_RUNTIME_DIR; chmod 700 $XDG_RUNTIME_DIR
-printf 'output HEADLESS-1 resolution 720x1280 scale 2\ndefault_border none\n' > ~/sway.conf
+printf 'output HEADLESS-1 resolution 720x1280 scale 2\nxwayland disable\ndefault_border none\n' > ~/sway.conf
 sway -c ~/sway.conf > /tmp/sway.log 2>&1 &
 sleep 3
 export WAYLAND_DISPLAY=$(cd $XDG_RUNTIME_DIR && ls -d wayland-? | head -n 1) SWAYSOCK=$(ls $XDG_RUNTIME_DIR/sway-ipc.* | head -n 1)
