@@ -1,0 +1,32 @@
+arm64: dts: qcom: sdm660-xiaomi-lavender: enable the IR blaster
+
+The Redmi Note 7 IR LED hangs on BLSP2 QUP3 SPI (spi@c1b7000), chip
+select 1. The vendor stack exposes it as /dev/spidev7.1 (spi-cpol,
+1 MHz) and bit-bangs the carrier from the consumerir HAL; mainline has
+the generic ir-spi LED driver (compatible "ir-spi-led"), which
+modulates the carrier on MOSI. Enable blsp_spi7 and describe the LED so
+it shows up as /dev/lirc0 (ir-ctl / lircd).
+
+---
+--- a/arch/arm64/boot/dts/qcom/sdm660-xiaomi-lavender-common.dtsi
++++ b/arch/arm64/boot/dts/qcom/sdm660-xiaomi-lavender-common.dtsi
+@@ -805,6 +805,19 @@
+ 
+ &venus {
+ 	status = "okay";
++};
++
++&blsp_spi7 {
++	status = "okay";
++
++	irled@1 {
++		compatible = "ir-spi-led";
++		reg = <1>;
++		spi-max-frequency = <1000000>;
++		spi-cpol;
++		duty-cycle = <50>;
++		irda_regulator-supply = <&vph_pwr>;
++	};
+ };
+ 
+ &wifi {
