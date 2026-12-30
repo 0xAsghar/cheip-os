@@ -1,17 +1,24 @@
 #!/bin/sh
-# Runs inside alpine:edge (bridge-test.yml). $1: another APK's address
+# Runs inside alpine:edge (bridge-test.yml): opens free apps from F-Droid with
+# Cheip Bridge's engine, one by one, the way the shell does (ctl_wl.rs,
+# spawn_app). For each: did its window come, was it still there after 15
+# seconds, how long, how much memory, and a picture. Arguments: other packages
 set -eu
-APK=${1:-https://f-droid.org/repo/org.happysanta.gd_29.apk}
+[ $# -gt 0 ] || set -- org.happysanta.gd org.schabi.newpipe com.uberspot.a2048 jwtc.android.chess \
+	com.simplemobiletools.calculator org.scoutant.blokish org.secuso.privacyfriendlydicer \
+	org.billthefarmer.tuner com.xmission.trevin.android.todo org.fdroid.fdroid
 M=https://dl-cdn.alpinelinux.org/alpine/edge
 printf '%s\n' "$M/main" "$M/community" "@cheip-bridge $M/testing" > /etc/apk/repositories
 apk update -q
-apk add -q bubblewrap sway grim jq curl dbus font-dejavu mesa-dri-gallium mesa-egl mesa-gles adwaita-icon-theme procps imagemagick
-before=$(apk info -s 2>/dev/null | awk '/^[0-9]/ {s+=$1} END {print s}' || true)
-apk add android-translation-layer@cheip-bridge | tee /out/packages.txt | tail -n 3
+apk add -q bubblewrap sway grim jq curl dbus font-dejavu mesa-dri-gallium mesa-egl mesa-gles adwaita-icon-theme procps imagemagick imagemagick-jpeg binutils
+apk add android-translation-layer@cheip-bridge | tee /out/packages.txt | tail -n 1
 test -x /usr/bin/android-translation-layer
 adduser -D cheip
-su cheip -c 'mkdir -p ~/bridge ~/own/.local/share'
-curl -fsSL "$APK" -o /home/cheip/bridge/app.apk
+for p in "$@"; do
+	v=$(curl -fsS "https://f-droid.org/api/v1/packages/$p" | jq -r '.suggestedVersionCode // .packages[0].versionCode') || { echo "$p: not on F-Droid"; continue; }
+	su cheip -c "mkdir -p ~/bridge/$p ~/own/$p/.local/share"
+	curl -fsSL "https://f-droid.org/repo/${p}_$v.apk" -o "/home/cheip/bridge/$p/app.apk" || { echo "$p: no download"; rm -rf "/home/cheip/bridge/$p"; }
+done
 cat > /home/cheip/run.sh <<'R'
 #!/bin/sh
 export XDG_RUNTIME_DIR=/tmp/run WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
@@ -20,33 +27,36 @@ printf 'output HEADLESS-1 resolution 720x1280 scale 2\nxwayland disable\ndefault
 sway -c ~/sway.conf > /tmp/sway.log 2>&1 &
 sleep 3
 export WAYLAND_DISPLAY=$(cd $XDG_RUNTIME_DIR && ls -d wayland-? | head -n 1) SWAYSOCK=$(ls $XDG_RUNTIME_DIR/sway-ipc.* | head -n 1)
-for go in first second; do
+ids() { swaymsg -t get_tree | jq -r '.. | .app_id? // empty'; }
+for d in ~/bridge/*/; do
+	pkg=$(basename $d)
 	s=$(date +%s%3N)
 	GDK_BACKEND=wayland GTK_A11Y=none NO_AT_BRIDGE=1 ATL_DISABLE_WINDOW_DECORATIONS=0 GSK_RENDERER=cairo \
-	bwrap --die-with-parent --dev-bind / / --bind ~/own ~ --ro-bind ~/bridge ~/bridge -- \
-		/usr/bin/android-translation-layer ~/bridge/app.apk > /tmp/$go.log 2>&1 &
+	bwrap --die-with-parent --dev-bind / / --bind ~/own/$pkg ~ --ro-bind ~/bridge/$pkg ~/bridge/$pkg -- \
+		/usr/bin/android-translation-layer ~/bridge/$pkg/app.apk > /tmp/$pkg.log 2>&1 &
 	p=$!
-	id=""
-	for i in $(seq 240); do
-		id=$(swaymsg -t get_tree | jq -r '.. | .app_id? // empty' | head -n 1)
-		[ -n "$id" ] && break
+	t=-
+	for i in $(seq 180); do
+		[ -n "$(ids)" ] && { t=$(( $(date +%s%3N) - s )); break; }
 		kill -0 $p 2>/dev/null || break
 		sleep 0.5
 	done
-	echo "$go: window '$id' after $(( $(date +%s%3N) - s )) ms"
-	sleep 12
-	swaymsg -t get_tree | jq -r '.. | .app_id? // empty' | sort -u
-	grim /tmp/$go.png || true
-	a=$(pgrep -f 'android-translation-layer /home' | tail -n 1)
-	[ -n "$a" ] && grep -E '^(Pss|Rss):' /proc/$a/smaps_rollup
+	sleep 15
+	id=$(ids | head -n 1)
+	pss=$(for a in $(pgrep -f "translation-layer /home"); do awk '/^Pss:/ {print $2}' /proc/$a/smaps_rollup 2>/dev/null; done | sort -n | tail -n 1)
+	if [ -n "$id" ] && kill -0 $p 2>/dev/null; then
+		echo "OPEN $pkg: window '$id' in $t ms, $((${pss:-0} / 1024)) MB"
+		grim /tmp/$pkg.png
+	else
+		echo "SHUT $pkg: window after $t ms; $(grep -m1 -oE '(NoSuchMethodError|NoClassDefFoundError|NoSuchFieldError|UnsatisfiedLinkError|Exception)[^,]{0,140}' /tmp/$pkg.log || tail -n 1 /tmp/$pkg.log | cut -c1-160)"
+	fi
 	kill $p 2>/dev/null; pkill -f 'translation-layer /home'; sleep 2
 done
-du -sh ~/own
+du -sh ~/own/*
 R
 chmod +x /home/cheip/run.sh
 su cheip -c 'dbus-run-session ~/run.sh' 2>&1 | tee /out/result.txt || true
 cp /tmp/*.log /tmp/*.png /out/ 2>/dev/null || true
-for f in sway first second; do echo "== $f"; tail -n 40 /tmp/$f.log 2>/dev/null || true; done
-# the picture, small, in the log too: base64 of a JPEG
-if [ -s /tmp/second.png ]; then echo "== picture"; magick /tmp/second.png -resize 270x -quality 60 jpg:- | base64 -w 0; echo; fi
-grep -q "window 'org" /out/result.txt
+# the pictures, small, in the log too
+for f in /tmp/*.png; do [ -s "$f" ] || continue; echo "PIC $(basename $f .png) $(magick $f -resize 270x -quality 55 jpg:- | base64 -w 0)"; done
+grep -q "^OPEN" /out/result.txt
