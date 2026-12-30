@@ -688,15 +688,29 @@ export component HeroWidget inherits Rectangle {
             font-family: Theme.display; font-weight: 800; font-size: root.digit; letter-spacing: -1px;
         }
     }
-    VerticalLayout {
+    // A tap at (x, y): the reading under the finger with the place it has, or
+    // the clock with the whole widget. It opens that app, from right there
+    public function tap(x: length, y: length) {
+        let top = side.y + rows.y;
+        let k = floor((y - top) / root.pitch);
+        if (root.shown > 0 && x > side.x - 6px && y >= top && k < root.shown) {
+            Shell.open-widget(Sys.hero-items[mod(k + root.rot, root.n)],
+                root.absolute-position.x + side.x - 6px, root.absolute-position.y + top + k * root.pitch - 3px,
+                side.width + 12px, root.pitch, root.pitch / 2, root.base);
+        } else {
+            Shell.open-widget("alarm", root.absolute-position.x, root.absolute-position.y, root.width, root.height, 36px, root.base);
+        }
+    }
+    side := VerticalLayout {
         x: root.clock-w + 10px; y: 14px; width: root.width - root.clock-w - 24px; height: root.height - 28px;
         spacing: 6px; alignment: center;
         Text { text: Sys.date; color: root.ink; font-family: Theme.body; font-size: root.width < 320px ? 11px : 13px; font-weight: 600; wrap: word-wrap; }
         // only the readings that fit whole; if more were chosen, they take
         // turns every 5 s (shared axis: the top one slides up and fades, the
         // next comes in from below). Only y and opacity of the rows move
-        if root.shown > 0: Rectangle {
-            height: root.shown * root.pitch - 6px;
+        rows := Rectangle {
+            visible: root.shown > 0;
+            height: max(0px, root.shown * root.pitch - 6px);
             clip: true;
             for k[i] in Sys.hero-items: HeroItem {
                 property <int> slot: mod(i - root.rot + 3 * root.n, root.n);
@@ -721,7 +735,7 @@ component WidgetTile inherits Rectangle {
     in property <float> glass: Sys.w-alpha;
     in property <int> tone: Sys.w-tone;
     property <float> ts: Sys.w-text == 0 ? 0.88 : Sys.w-text == 2 ? 1.14 : 1;
-    property <color> base: root.tone == 0 ? Theme.primary-container : root.tone == 1 ? Theme.secondary-container : root.tone == 2 ? Theme.tertiary-container : Theme.surface;
+    out property <color> base: root.tone == 0 ? Theme.primary-container : root.tone == 1 ? Theme.secondary-container : root.tone == 2 ? Theme.tertiary-container : Theme.surface;
     property <color> accent: root.tone == 1 ? Theme.secondary : root.tone == 2 ? Theme.tertiary : Theme.primary;
     background: root.base.with-alpha(root.glass);
     // a thin rim keeps the tile visible when it is almost glass
@@ -1058,7 +1072,7 @@ export component HomeScreen inherits Rectangle {
         opacity: Shell.searching ? 0 : 1;
         lhero := Rectangle {
             width: parent.width; height: min(parent.height, parent.width * 0.95); y: (parent.height - self.height) / 2;
-            HeroWidget { width: parent.width; height: parent.height; }
+            lhw := HeroWidget { width: parent.width; height: parent.height; }
         }
         // the same as in portrait: hold to edit the home, tap to open Clock,
         // in edit mode the pencil customizes and the x removes it
@@ -1068,7 +1082,7 @@ export component HomeScreen inherits Rectangle {
             clicked => {
                 if (self.long) { return; }
                 if (Shell.edit-mode) { Sys.hero-sheet = true; }
-                else { Shell.open-app("clock", self.absolute-position.x, self.absolute-position.y, 56px); }
+                else { lhw.tap(self.pressed-x, self.pressed-y - lhero.y); }
             }
         }
         Timer {
@@ -1303,7 +1317,7 @@ export component HomeScreen inherits Rectangle {
             transform-rotation: Shell.edit-mode && !Shell.widget-picker && !Sys.hero-sheet ? sin((animation-tick() / 1ms) * 0.012rad) * 0.6deg : 0deg;
             transform-scale: root.wblock ? 1.04 : ht.pressed && !Shell.edit-mode ? 0.97 : 1;
             animate transform-scale { duration: 140ms; easing: Theme.ease; }
-            HeroWidget { width: parent.width; height: parent.height; }
+            hw := HeroWidget { width: parent.width; height: parent.height; }
             ht := TouchArea {
                 property <bool> long: false;
                 // a sideways swipe over the widget turns the page, like on the icons
@@ -1322,7 +1336,7 @@ export component HomeScreen inherits Rectangle {
                 clicked => {
                     if (self.long || self.slid) { return; }
                     if (Shell.edit-mode) { Sys.hero-sheet = true; }
-                    else { Shell.open-app("clock", hero-box.absolute-position.x, hero-box.absolute-position.y, 56px); }
+                    else { hw.tap(self.pressed-x, self.pressed-y); }
                 }
             }
             Timer {
@@ -1359,7 +1373,7 @@ export component HomeScreen inherits Rectangle {
                 transform-rotation: Shell.edit-mode && !Shell.widget-picker && root.wdrag < 0 ? sin((animation-tick() / 1ms + i * 131) * 0.012rad) * 1.2deg : 0deg;
                 transform-scale: i == root.wdrag ? 1.06 : wt.pressed && !Shell.edit-mode ? 0.96 : 1;
                 animate transform-scale { duration: 160ms; easing: Theme.ease; }
-                WidgetTile { width: parent.width; height: parent.height; kind: w; }
+                wtile := WidgetTile { width: parent.width; height: parent.height; kind: w; }
                 wt := TouchArea {
                     property <bool> long: false;
                     property <bool> slid: false;
@@ -1391,7 +1405,7 @@ export component HomeScreen inherits Rectangle {
                     clicked => {
                         if (self.long || self.slid) { return; }
                         // edit mode: a tap opens the look of the small widgets
-                        if (Shell.edit-mode) { root.wedit = w; Sys.w-style-sheet = true; } else { Shell.widget-open(w); }
+                        if (Shell.edit-mode) { root.wedit = w; Sys.w-style-sheet = true; } else { Shell.open-widget(w, wbox.absolute-position.x + parent.x, wbox.absolute-position.y + parent.y, parent.width, parent.height, 24px, wtile.base); }
                     }
                 }
                 Timer {
@@ -2176,8 +2190,9 @@ component QsCell inherits Rectangle {
 }
 
 export component ControlsPanel inherits Rectangle {
-    // the wallpaper's tint, one step off the black
-    background: Theme.container-low;
+    // the wallpaper's tint, one step off the black (black stays black in the
+    // AMOLED style)
+    background: Style.scheme == 5 ? Theme.container-low : Theme.container-low.mix(Theme.primary-container, 0.84);
     property <length> pad: 14px;
     property <length> gap: root.short ? 6px : 8px;
     property <bool> short: root.width > root.height && root.height < 500px;

@@ -3643,6 +3643,17 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
         g.set_from_y(y);
         g.set_from_size(size);
         g.set_from_h(-1.0);
+        g.set_from_widget(false);
+        if g.get_w_set() {
+            g.set_w_set(false);
+            g.set_from_x(g.get_w_x());
+            g.set_from_y(g.get_w_y());
+            g.set_from_size(g.get_w_w());
+            g.set_from_h(g.get_w_h());
+            g.set_from_r(g.get_w_r());
+            g.set_from_color(g.get_w_color());
+            g.set_from_widget(true);
+        }
         g.set_app_glyph(glyph(&ui, id.as_str()));
         // Outside app (the browser: Cheip Web)
         #[cfg(feature = "native")]
@@ -3666,7 +3677,7 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
         g.set_app_open(true);
         push_recents(&ui, &s);
         // the open-app line on the home, after the opening animation
-        slint::Timer::single_shot(std::time::Duration::from_millis(850), || {
+        slint::Timer::single_shot(std::time::Duration::from_millis(900), || {
             if let (Some(ui), Some(st)) = (ui_handle(), shared()) {
                 if let Ok(s) = st.try_borrow() {
                     push_apps(&ui, &s);

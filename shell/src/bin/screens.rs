@@ -683,6 +683,8 @@ fn main() {
     // closing, frame by frame
     if std::env::var("CHEIP_ONLY").map(|v| v == "motion").unwrap_or(false) {
         shell.invoke_unlock();
+        ui.global::<Sys>().set_w_show(true);
+        ui.global::<Sys>().set_w_hero(true);
         ctx.advance(1200);
         for (i, d) in [30.0, 90.0, 200.0, 380.0].iter().enumerate() {
             shell.set_controls_drag(*d);
@@ -704,6 +706,28 @@ fn main() {
         }
         ctx.advance(600);
         ctx.shot("motion-home");
+        // the big widget: each reading opens its own app, from its own place
+        for (k, y) in [("memory", 236.0), ("alarm", 186.0), ("clock", 0.0)] {
+            let at = slint::LogicalPosition::new(if y > 0.0 { 260.0 } else { 90.0 }, if y > 0.0 { y } else { 120.0 });
+            let button = slint::platform::PointerEventButton::Left;
+            ui.window().dispatch_event(WindowEvent::PointerPressed { position: at, button });
+            ctx.advance(60);
+            ui.window().dispatch_event(WindowEvent::PointerReleased { position: at, button });
+            for i in 0..4 {
+                ctx.advance(96);
+                ctx.shot(&format!("motion-widget-{k}{i}"));
+            }
+            ctx.advance(900);
+            ctx.shot(&format!("motion-widget-{k}-rest"));
+            let want = if k == "memory" { "settings" } else { "clock" };
+            assert_eq!(shell.get_app_id().as_str(), want, "the tap on {k}");
+            shell.invoke_close_app();
+            for i in 0..4 {
+                ctx.advance(112);
+                ctx.shot(&format!("motion-widget-{k}-back{i}"));
+            }
+            ctx.advance(700);
+        }
         for round in 0..2 {
             shell.invoke_open_app("files".into(), 40.0, 420.0, 56.0);
             for i in 0..6 {

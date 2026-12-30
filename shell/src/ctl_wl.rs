@@ -466,6 +466,8 @@ fn on_event(ui: &AppWindow, ev: ToUi) {
                     .map(|(s, _, _)| s.to_string())
                     .or_else(|| lower.strip_prefix("waydroid.").map(|p| p.to_string()))
                     .or_else(|| crate::bridge::matches_app_id(&lower))
+                    // some keep the engine's own name (NewPipe): the one being opened
+                    .or_else(|| w.pending.clone().filter(|p| lower == "android-translation-layer" && crate::bridge::is(p)))
                     .or_else(|| crate::linux_apps::matches_app_id(&lower))
                     // a window with no app_id while the browser was started
                     // in the background is the browser, not the app being

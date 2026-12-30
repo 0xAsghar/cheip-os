@@ -1391,6 +1391,11 @@ impl State {
                 return Some(touched_surface(p.wl_surface(), Point::from((g.loc.x - off.x, g.loc.y - off.y)), x, y));
             }
         }
+        // Android hands a touch out itself, from its window: it is not given
+        // to the surface inside it (as before #457)
+        if w.android() {
+            return Some((w.top.wl_surface().clone(), Point::from((-off.x as f64, -off.y as f64))));
+        }
         Some(touched_surface(w.top.wl_surface(), Point::from((-off.x, -off.y)), x, y))
     }
 

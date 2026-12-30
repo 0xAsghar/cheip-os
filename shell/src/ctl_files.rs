@@ -425,6 +425,9 @@ fn ensure_player(ui: &AppWindow, st: &mut State) -> bool {
             let Some(ui) = weak.and_then(|w| w.upgrade()) else { return };
             let f = ui.global::<Files>();
             if f.get_viewer() == "video" {
+                // a film is not a still screen: Dynamic keeps the full rate (#449)
+                #[cfg(feature = "device")]
+                i_slint_backend_linuxkms::hold_full_rate(250);
                 f.set_viewer_image(Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&data, w, h)));
             }
         });

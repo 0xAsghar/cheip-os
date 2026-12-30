@@ -771,6 +771,12 @@ case "${1:-}" in
 					if timeout 15 qmicli -p -d "$Q" --dms-get-operating-mode 2>/dev/null | grep -q "shutting-down\|offline"; then
 						timeout 15 qmicli -p -d "$Q" --dms-set-operating-mode=low-power >/dev/null 2>&1
 					fi
+					# a modem that finds no satellites in low power: its
+					# device's package puts this file (Lumia 930)
+					if [ -e /usr/share/cheip/gps-online ]; then
+						timeout 15 qmicli -p -d "$Q" --dms-set-operating-mode=online >/dev/null 2>&1
+						sleep 2
+					fi
 					CID=$(timeout 15 qmicli -p -d "$Q" --loc-start --client-no-release-cid 2>/dev/null | sed -n "s/.*CID: .\([0-9]*\).*/\1/p" | head -1)
 					[ -n "$CID" ] || exit 1
 					echo "$CID" > "$D/cid"

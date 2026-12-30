@@ -328,6 +328,25 @@ export global Shell {
     in-out property <length> from-size: 56px;
     // height of the start/end rectangle when it is not a square icon (a switcher card); -1 = square
     in-out property <length> from-h: -1px;
+    // a widget: the window grows out of its own rectangle, with its corners
+    // and its colour, and goes back into it
+    in-out property <bool> from-widget: false;
+    in-out property <length> from-r: 20px;
+    in-out property <color> from-color;
+    // where the widget just touched is, taken by the next app that opens
+    in-out property <bool> w-set: false;
+    in-out property <length> w-x;
+    in-out property <length> w-y;
+    in-out property <length> w-w;
+    in-out property <length> w-h;
+    in-out property <length> w-r;
+    in-out property <color> w-color;
+    public function open-widget(kind: string, x: length, y: length, w: length, h: length, r: length, c: color) {
+        self.w-x = x; self.w-y = y; self.w-w = w; self.w-h = h; self.w-r = r; self.w-color = c;
+        self.w-set = true;
+        self.widget-open(kind);
+        self.w-set = false;
+    }
     in-out property <bool> searching: false;
     in property <[AppEntry]> apps;
     in property <[AppEntry]> dock;
@@ -1160,6 +1179,7 @@ export global Settings {
     in property <string> info-name: "";
     in property <string> info-kind: "";
     in property <bool> info-bridge: false;
+    in-out property <bool> fresh: false;
     in property <string> info-id: "";
     in property <string> info-glyph: "";
     in property <bool> info-android: false;

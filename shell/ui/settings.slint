@@ -134,8 +134,11 @@ component Page inherits Rectangle {
     // (a moment after it is made: the page is drawn once out of sight, then
     // moves; its first position alone starts no animation)
     property <bool> entered: false;
-    Timer { interval: 1ms; running: !root.entered; triggered => { root.entered = true; } }
-    x: root.entered && Settings.page == root.key ? root.rest : root.away;
+    property <bool> ready: false;
+    Timer { interval: 1ms; running: !root.ready; triggered => { root.ready = true; root.entered = true; Settings.fresh = false; } }
+    // Settings opened right on this page (from a widget): it is there from
+    // the first moment, nothing slides in over an empty window
+    x: (root.entered || Settings.fresh) && Settings.page == root.key ? root.rest : root.away;
     animate x { duration: Theme.spatial; easing: Theme.ease; }
     background: Theme.surface;
     // Taps on the page that hit nothing of its own stop here: they used to
@@ -433,7 +436,7 @@ export component SettingsApp inherits Rectangle {
     property <string> entry <=> Settings.entry;
     property <string> live: "";
     property <string> pg: Settings.page;
-    init => { root.live = Settings.page; if (Settings.page == "") { root.entry = ""; } Settings.acc-close(); }
+    init => { root.live = Settings.page; Settings.fresh = Settings.page != ""; if (Settings.page == "") { root.entry = ""; } Settings.acc-close(); }
     // left with the account sheet open: it closes, and its password with it
     property <bool> here: Shell.app-open;
     changed here => { if (!root.here) { Settings.acc-close(); } }

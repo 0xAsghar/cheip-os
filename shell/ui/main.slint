@@ -264,7 +264,7 @@ export component AppWindow inherits Window {
         width: Shell.from-size + (self.card-w - Shell.from-size) * self.t;
         property <length> from-h: Shell.from-h >= 0px ? Shell.from-h : Shell.from-size;
         height: self.from-h + (self.card-h - self.from-h) * self.t;
-        border-radius: (Shell.from-h >= 0px ? 20px : Shell.from-size * 0.4) * (1 - self.t) + 32px * min(1, self.dp * 4) * self.t;
+        border-radius: (Shell.from-widget ? Shell.from-r : Shell.from-h >= 0px ? 20px : Shell.from-size * 0.4) * (1 - self.t) + 32px * min(1, self.dp * 4) * self.t;
         // Under the quick settings a built-in app is skipped or cached like
         // the home. A Wayland app is left as it is: it is one texture, and
         // one that can change every frame (a video) would only refill a cache
@@ -272,6 +272,8 @@ export component AppWindow inherits Window {
         cache-rendering-hint: root.controls-moving && !self.moving && !Shell.wl-app;
         clip: true;
         background: Theme.surface;
+        // a widget is still there under its window: one fades into the other
+        opacity: Shell.from-widget && !Theme.lite && !root.dragging ? min(1, self.t * 6) : 1;
 
         // While the window moves (opening, closing, the swipe) draw the app's
         // picture: one texture instead of the whole app tree every frame
@@ -287,9 +289,12 @@ export component AppWindow inherits Window {
         if host.splash-a > 0.01 && !host.use-shot: Rectangle {
             z: 1;
             opacity: host.splash-a;
-            background: Theme.surface;
+            // born as the icon, in its colour and filling the window; the
+            // icon keeps its size while the page's surface opens around it
+            property <float> grown: max(0, min(1, host.t * 1.6));
+            background: Shell.app-has-picture && !Shell.from-widget ? Theme.surface : Theme.surface.mix(Shell.from-widget ? Shell.from-color : Theme.primary-container, self.grown);
             Rectangle {
-                width: min(parent.width, parent.height) * 0.36; height: self.width;
+                width: min(parent.width, parent.height) * (Shell.from-widget ? 0.36 : 1 - 0.64 * parent.grown); height: self.width;
                 border-radius: self.width / 2;
                 background: Shell.app-has-picture ? transparent : Theme.primary-container;
                 clip: true;
@@ -306,12 +311,12 @@ export component AppWindow inherits Window {
         // Near the icon the picture turns into the icon itself, so the window
         // is born from it and goes back into it with no jump. Colours with
         // alpha, not an opacity: no layer to blend on each frame
-        property <float> icon-a: host.use-shot && Shell.from-h < 0px && !root.dragging ? max(0, min(1, (0.42 - self.t) / 0.3)) : 0;
+        property <float> icon-a: host.use-shot && (Shell.from-h < 0px || Shell.from-widget) && !root.dragging ? max(0, min(1, (0.42 - self.t) / 0.3)) : 0;
         if host.icon-a > 0.01: Rectangle {
             z: 2;
-            background: (Shell.app-has-picture ? Theme.surface : Theme.primary-container).with-alpha(host.icon-a);
-            if !Shell.app-has-picture: Icon { d: Shell.app-glyph; size: min(parent.width, parent.height) * 0.5; tint: Theme.on-primary-container.with-alpha(host.icon-a); }
-            if Shell.app-has-picture: Image { width: min(parent.width, parent.height); height: self.width; source: Shell.app-picture; image-fit: contain; opacity: host.icon-a; }
+            background: (Shell.from-widget ? Shell.from-color : Shell.app-has-picture ? Theme.surface : Theme.primary-container).with-alpha(host.icon-a);
+            if !Shell.app-has-picture && !Shell.from-widget: Icon { d: Shell.app-glyph; size: min(parent.width, parent.height) * 0.5; tint: Theme.on-primary-container.with-alpha(host.icon-a); }
+            if Shell.app-has-picture && !Shell.from-widget: Image { width: min(parent.width, parent.height); height: self.width; source: Shell.app-picture; image-fit: contain; opacity: host.icon-a; }
         }
         // the picture's own status bar stays hidden: the real one is fixed
         if host.use-shot: Rectangle {
@@ -426,7 +431,7 @@ export component AppWindow inherits Window {
     if root.awake && Shell.screen == ScreenId.home && !controls-slide.visible && !root.web-full && !(DetoxG.active && !Shell.app-open): StatusBar {
         // (beside the three buttons of a turned phone: the battery was under them)
         system: true; y: 0; x: 0; width: root.width - (Shell.app-open ? root.side-w : 0px);
-        fg: root.bar-fg;
+        fg: rotwrap.bar-fg;
     }
 
     // Bordo alto: i Controlli scendono seguendo il dito
@@ -455,6 +460,7 @@ export component AppWindow inherits Window {
             Shell.from-x = switcher.card-x;
             Shell.from-y = switcher.card-y + 32px;
             Shell.from-size = switcher.card-w;
+            Shell.from-widget = false;
             Shell.from-h = switcher.card-h - 32px;
             Shell.close-app();
         }
@@ -709,15 +715,16 @@ export component AppWindow inherits Window {
         // straight one (a rounded clip is a layer of its own on the GPU)
         Rectangle {
             y: 0; height: controls-slide.reveal;
-            background: Theme.container-low;
+            background: controls.background;
             border-bottom-left-radius: controls-slide.corner; border-bottom-right-radius: controls-slide.corner;
         }
         Rectangle {
             y: 0; width: parent.width; height: max(0px, controls-slide.reveal - controls-slide.corner);
             clip: true;
             Rectangle {
-                // a little slower than the edge: the content settles into place
-                y: Theme.lite ? 0px : -40px * (1 - controls-slide.p); width: root.width; height: root.height;
+                // it stays where it is and is uncovered: moved, the large
+                // clock crossed the icons of the status bar
+                y: 0px; width: root.width; height: root.height;
                 controls := ControlsPanel {
                     width: parent.width; height: parent.height;
                     cache-rendering-hint: root.controls-moving;
@@ -728,7 +735,7 @@ export component AppWindow inherits Window {
             // the percentage beside the battery and the large clock come with the panel
             property <float> q: max(0, min(1, (controls-slide.reveal - 28px) / 90px));
             system: true; y: 0; x: 0; width: root.width - (Shell.app-open ? root.side-w * (1 - self.q) : 0px);
-            fg: controls-slide.reveal > 20px ? Theme.on-surface : root.bar-fg;
+            fg: controls-slide.reveal > 20px ? Theme.on-surface : rotwrap.bar-fg;
             time-a: 1 - self.q; pct-a: self.q;
             visible: !Sys.qs-edit;
         }

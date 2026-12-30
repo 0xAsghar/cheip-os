@@ -1,7 +1,7 @@
 # Device fixes for Cheip OS on the Nokia Lumia 930 (RM-1045, nokia-martini)
 pkgname=cheip-device-nokia-martini
 pkgver=0.1
-pkgrel=2
+pkgrel=3
 pkgdesc="Cheip OS: Nokia Lumia 930 (nokia-martini) device fixes"
 url="https://github.com/cheipstudio-cmyk/cheip-os"
 arch="noarch"
@@ -63,6 +63,9 @@ package() {
 	install -Dm755 "$srcdir"/martini-key-haptic "$pkgdir"/usr/bin/martini-key-haptic
 	install -Dm755 "$srcdir"/martini-key-haptic.init "$pkgdir"/etc/init.d/martini-key-haptic
 	install -Dm755 "$srcdir"/cheip-sound-recorder "$pkgdir"/usr/bin/cheip-sound-recorder
+	# read by cheip-cmdline and cheip-helper
+	install -d "$pkgdir"/usr/share/cheip
+	touch "$pkgdir"/usr/share/cheip/keep-msm-vram "$pkgdir"/usr/share/cheip/gps-online
 }
 
 sha512sums="
